@@ -347,12 +347,12 @@ def run_phone_download_worker(job_id, url, quality):
         cmd.extend(["--referer", "https://www.douyin.com/"])
 
     if "youtube.com" in u_low or "youtu.be" in u_low:
-        cmd.extend(["--extractor-args", "youtube:player_client=default,android"])
+        cmd.extend(["--extractor-args", "youtube:player_client=default,android_vr"])
         cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
         if os.path.isfile(cookies_file):
             cmd.extend(["--cookies", cookies_file])
         if deno_exe:
-            cmd.extend(["--js-runtimes", f"deno:{deno_exe}", "--remote-components", "ejs:github"])
+            cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
 
     if ".m3u8" in u_low or ".mpd" in u_low or "/hls/" in u_low:
         cmd.extend(["--concurrent-fragments", "16", "--http-chunk-size", "10M", "--throttled-rate", "100K"])
@@ -400,6 +400,32 @@ def run_phone_download_worker(job_id, url, quality):
             f for f in matches
             if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
         ]
+
+        if not finished_files and ("youtube.com" in u_low or "youtu.be" in u_low):
+            fallback_cmd = list(cmd[:-1])
+            for idx, tok in enumerate(fallback_cmd):
+                if tok.startswith("youtube:player_client="):
+                    fallback_cmd[idx] = "youtube:player_client=android_vr"
+            fallback_cmd.extend(["--impersonate", "chrome", url])
+            proc2 = subprocess.Popen(
+                fallback_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+            )
+            for line in proc2.stdout:
+                line = line.strip()
+                if "ERROR" in line:
+                    last_err = line
+            proc2.wait()
+            matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+            finished_files = [
+                f for f in matches
+                if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
+            ]
 
         if finished_files:
             target = finished_files[0]
@@ -813,13 +839,13 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 if any(k in u_low for k in ("tiktok.com", "instagram.com", "douyin.com", "iesdouyin.com")):
                     cmd.extend(["--impersonate", "chrome"])
                 if "youtube.com" in u_low or "youtu.be" in u_low:
-                    cmd.extend(["--extractor-args", "youtube:player_client=default,android"])
+                    cmd.extend(["--extractor-args", "youtube:player_client=android_vr,default"])
                     if deno_exe:
                         cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
                 cmd.append(url)
 
                 res = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=20,
+                    cmd, capture_output=True, text=True, timeout=45,
                     encoding="utf-8", errors="replace",
                     creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
                 )
