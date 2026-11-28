@@ -1600,7 +1600,7 @@ async function probePcTurbo() {
   }
 }
 
-async function checkServerStatus() {
+async function checkServerStatus(probePc = false) {
   const badge = $("#statusBadge");
   const txt = $("#statusText");
   if (isCloudMode && !hasInitialPing && !usePcTurbo) {
@@ -1610,10 +1610,8 @@ async function checkServerStatus() {
     txt.textContent = "Đánh thức Cloud...";
   }
   try {
-    const [, res] = await Promise.all([
-      probePcTurbo(),
-      fetch(apiUrl("/api/ping"), { signal: AbortSignal.timeout(isCloudMode && !usePcTurbo ? 65000 : 5000) })
-    ]);
+    if (probePc) await probePcTurbo();
+    const res = await fetch(apiUrl("/api/ping"), { signal: AbortSignal.timeout(isCloudMode && !usePcTurbo ? 65000 : 5000) });
     const data = await res.json();
     hasInitialPing = true;
     badge.style.color = "var(--primary)";
@@ -1641,21 +1639,23 @@ async function checkServerStatus() {
   }
 }
 
-$("#statusBadge").onclick = () => {
+$("#statusBadge").onclick = async () => {
   haptic(12);
   if (!isCloudMode) return;
+  await probePcTurbo();
   if (pcTurboReachable) {
     usePcTurbo = !usePcTurbo;
     showToast(usePcTurbo ? "⚡ Đã chuyển sang PC Turbo (YouTube 4K + 16 luồng)!" : "☁️ Đã chuyển về Cloud 24/7!", "🚀");
-    checkServerStatus();
+    checkServerStatus(false);
     loadRecentFiles();
   } else {
+    checkServerStatus(false);
     showToast("☁️ Đang chạy Cloud 24/7 (PC hiện đang tắt/khác Wi-Fi)", "☁️");
   }
 };
 
-checkServerStatus();
-setInterval(checkServerStatus, 15000);
+checkServerStatus(true);
+setInterval(() => checkServerStatus(false), 15000);
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }

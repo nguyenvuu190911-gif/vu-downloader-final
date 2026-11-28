@@ -65,6 +65,7 @@ MIME = {
     ".srt": "text/plain; charset=utf-8",
     ".vtt": "text/vtt; charset=utf-8",
     ".ass": "text/plain; charset=utf-8",
+    ".py": "text/plain; charset=utf-8",
     ".shortcut": "application/octet-stream",
     ".mobileconfig": "application/x-apple-aspen-config",
     ".cer": "application/pkix-cert",
@@ -755,6 +756,28 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
             and not f.lower().endswith(sub_exts)
         ]
+
+        if not finished_media and not is_yt and aria2_exe and not is_hls:
+            no_aria_cmd = []
+            skip_next = False
+            for tok in cmd[:-1]:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if tok in ("--downloader", "--downloader-args"):
+                    skip_next = True
+                    continue
+                no_aria_cmd.append(tok)
+            no_aria_cmd.append(url)
+            _rc_fb, err_fb = _run_ytdlp_stream(no_aria_cmd, job)
+            if err_fb:
+                last_err = err_fb
+            all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+            finished_media = [
+                f for f in all_matches
+                if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
+                and not f.lower().endswith(sub_exts)
+            ]
 
         if not finished_media and is_yt:
             fallback_cmd = []
