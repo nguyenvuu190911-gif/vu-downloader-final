@@ -1,0 +1,12 @@
+name: Keep Render Cloud Awake 24/7
+on:
+  schedule:
+    - cron: '*/12 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping VU DOWNLOADER Cloud
+        run: curl -fsS --max-time 60 https://vu-downloader-final.onrender.com/api/ping
