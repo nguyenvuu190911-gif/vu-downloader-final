@@ -642,9 +642,10 @@ def run_phone_download_worker(job_id, url, quality, options=None):
     try:
         # ---------- MODE A: STANDALONE SUBTITLE (.srt/.vtt/.ass) ----------
         if sub_mode == "only":
+            sub_safe_flags = ["--skip-download", "--ignore-no-formats-error", "--ignore-errors", "--retries", "2"]
             job["progress"] = "Đang tìm phụ đề gốc..."
             cmd_s1 = [
-                ytdlp_exe, "--skip-download", "--write-subs",
+                ytdlp_exe, *sub_safe_flags, "--write-subs",
                 "--sub-langs", sub_langs, "--convert-subs", sub_format
             ] + base_flags + [url]
             _rc, last_err = _run_ytdlp_stream(cmd_s1, job)
@@ -654,11 +655,10 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 if f.lower().endswith(sub_exts)
             ]
             if not sub_files and auto_subs:
-                job["progress"] = "Đang lấy phụ đề tự động..."
-                auto_lang = sub_langs if sub_langs != "all" else ".*-orig"
+                job["progress"] = "Đang lấy phụ đề tự động gốc..."
                 cmd_s2 = [
-                    ytdlp_exe, "--skip-download", "--write-auto-subs",
-                    "--sub-langs", auto_lang, "--convert-subs", sub_format
+                    ytdlp_exe, *sub_safe_flags, "--write-auto-subs",
+                    "--sub-langs", ".*-orig", "--convert-subs", sub_format
                 ] + base_flags + [url]
                 _rc2, err2 = _run_ytdlp_stream(cmd_s2, job)
                 if err2:
@@ -667,10 +667,10 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                     f for f in glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
                     if f.lower().endswith(sub_exts)
                 ]
-                if not sub_files and auto_lang != ".*-orig":
+                if not sub_files and sub_langs and sub_langs != "all":
                     cmd_s3 = [
-                        ytdlp_exe, "--skip-download", "--write-auto-subs",
-                        "--sub-langs", ".*-orig", "--convert-subs", sub_format
+                        ytdlp_exe, *sub_safe_flags, "--write-auto-subs",
+                        "--sub-langs", sub_langs, "--convert-subs", sub_format
                     ] + base_flags + [url]
                     _run_ytdlp_stream(cmd_s3, job)
                     sub_files = [
@@ -679,7 +679,8 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                     ]
 
             if sub_files:
-                sub_files.sort(key=lambda p: (".vi." not in p.lower(), os.path.getmtime(p)))
+                pref_lang = sub_langs.split(",")[0].strip().lower() if sub_langs else "vi"
+                sub_files.sort(key=lambda p: (f".{pref_lang}" not in p.lower(), ".vi" not in p.lower(), os.path.getmtime(p)))
                 target = sub_files[0]
                 clean_name = os.path.basename(target).replace(prefix, "").replace("：", " - ").replace("｜", "-")
                 final_path = os.path.join(TEMP_DIR, clean_name)
@@ -756,10 +757,19 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         ]
 
         if not finished_media and is_yt:
-            fallback_cmd = list(cmd[:-1])
-            for idx, tok in enumerate(fallback_cmd):
+            fallback_cmd = []
+            skip_next = False
+            for tok in cmd[:-1]:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if tok == "--cookies":
+                    skip_next = True
+                    continue
                 if tok.startswith("youtube:player_client="):
-                    fallback_cmd[idx] = "youtube:player_client=android_vr"
+                    fallback_cmd.append("youtube:player_client=android_vr")
+                else:
+                    fallback_cmd.append(tok)
             fallback_cmd.extend(["--impersonate", "chrome", url])
             _rc2, err2 = _run_ytdlp_stream(fallback_cmd, job)
             if err2:
@@ -780,7 +790,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         if finished_media and sub_mode in ("embed", "hardsub") and not sub_files and auto_subs:
             try:
                 cmd_auto = [
-                    ytdlp_exe, "--skip-download", "--ignore-errors",
+                    ytdlp_exe, "--skip-download", "--ignore-no-formats-error", "--ignore-errors", "--retries", "2",
                     "--write-auto-subs", "--sub-langs", ".*-orig",
                     "--convert-subs", sub_format
                 ] + base_flags + [url]
