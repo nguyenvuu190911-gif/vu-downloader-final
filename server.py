@@ -177,6 +177,56 @@ def _clean_and_resolve_url(raw_input):
     return url
 
 
+def _normalize_cookies_to_netscape(raw_text):
+    """Accept Netscape .txt OR Cookie-Editor JSON and return valid Netscape format."""
+    txt = (raw_text or "").strip()
+    if not txt:
+        return ""
+    if txt.startswith("{") or txt.startswith("["):
+        try:
+            obj = json.loads(txt)
+            items = obj.get("cookies", []) if isinstance(obj, dict) else (obj if isinstance(obj, list) else [])
+            lines = ["# Netscape HTTP Cookie File", "# Converted automatically by VU DOWNLOADER FINAL", ""]
+            for c in items:
+                if not isinstance(c, dict):
+                    continue
+                name = str(c.get("name") or "").strip()
+                if not name:
+                    continue
+                domain = str(c.get("domain") or ".youtube.com").strip()
+                flag = "TRUE" if domain.startswith(".") else "FALSE"
+                cpath = str(c.get("path") or "/").strip()
+                secure = "TRUE" if c.get("secure") else "FALSE"
+                exp_raw = c.get("expirationDate") if c.get("expirationDate") is not None else c.get("expiry", 0)
+                try:
+                    exp = int(float(exp_raw or 0))
+                except Exception:
+                    exp = 0
+                val = str(c.get("value") or "").replace("\r", "").replace("\n", "")
+                lines.append(f"{domain}\t{flag}\t{cpath}\t{secure}\t{exp}\t{name}\t{val}")
+            if len(lines) > 3:
+                return "\n".join(lines) + "\n"
+        except Exception:
+            pass
+    return txt + "\n"
+
+
+def _get_valid_cookies_file():
+    cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
+    if not os.path.isfile(cookies_file) or os.path.getsize(cookies_file) < 20:
+        return None
+    try:
+        with open(cookies_file, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+        if raw.lstrip().startswith(("{", "[")):
+            norm = _normalize_cookies_to_netscape(raw)
+            with open(cookies_file, "w", encoding="utf-8") as f:
+                f.write(norm)
+    except Exception:
+        pass
+    return cookies_file
+
+
 def _derive_referer(url):
     try:
         parsed = urllib.parse.urlparse(url)
@@ -573,8 +623,8 @@ def run_phone_download_worker(job_id, url, quality, options=None):
     is_yt = ("youtube.com" in u_low or "youtu.be" in u_low)
     if is_yt:
         base_flags.extend(["--extractor-args", "youtube:player_client=default,android_vr"])
-        cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
-        if os.path.isfile(cookies_file):
+        cookies_file = _get_valid_cookies_file()
+        if cookies_file:
             base_flags.extend(["--cookies", cookies_file])
         if deno_exe:
             base_flags.extend(["--js-runtimes", f"deno:{deno_exe}"])
@@ -1171,9 +1221,10 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 resp = json.dumps({"status": "error", "message": "Nội dung cookies trống"}).encode("utf-8")
                 self._cors(400)
             else:
+                norm_ck = _normalize_cookies_to_netscape(ck)
                 with open(cookies_file, "w", encoding="utf-8") as f:
-                    f.write(ck + "\n")
-                resp = json.dumps({"status": "success", "cookies_set": True}).encode("utf-8")
+                    f.write(norm_ck)
+                resp = json.dumps({"status": "success", "cookies_set": True, "converted": ck.startswith(("{", "["))}).encode("utf-8")
                 self._cors(200)
             self.send_header("Content-Length", str(len(resp)))
             self.end_headers()
@@ -1252,8 +1303,8 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                     cmd.extend(["--impersonate", "chrome"])
                 if "youtube.com" in u_low or "youtu.be" in u_low:
                     cmd.extend(["--extractor-args", "youtube:player_client=android_vr,default"])
-                    cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
-                    if os.path.isfile(cookies_file):
+                    cookies_file = _get_valid_cookies_file()
+                    if cookies_file:
                         cmd.extend(["--cookies", cookies_file])
                     if deno_exe:
                         cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
