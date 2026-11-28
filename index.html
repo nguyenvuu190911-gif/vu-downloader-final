@@ -1,0 +1,1634 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Vu Downloader">
+<meta name="theme-color" content="#060A10">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.json">
+<title>VU DOWNLOADER FINAL</title>
+<style>
+  :root {
+    --bg: #060A10;
+    --card-bg: rgba(13, 21, 32, 0.85);
+    --card-border: rgba(32, 215, 117, 0.2);
+    --primary: #20D775;
+    --primary-glow: rgba(32, 215, 117, 0.35);
+    --accent-blue: #38BDF8;
+    --accent-amber: #F59E0B;
+    --danger: #EF4444;
+    --text: #F8FAFC;
+    --text-muted: #94A3B8;
+    --text-dim: #64748B;
+    --safe-top: env(safe-area-inset-top, 20px);
+    --safe-bottom: env(safe-area-inset-bottom, 20px);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overscroll-behavior-y: none;
+    padding-top: calc(var(--safe-top) + 12px);
+    padding-bottom: calc(var(--safe-bottom) + 24px);
+    background-image: 
+      radial-gradient(ellipse 80% 50% at 50% -20%, rgba(32, 215, 117, 0.16), transparent 70%),
+      radial-gradient(circle 300px at 90% 80%, rgba(56, 189, 248, 0.08), transparent 60%);
+    background-attachment: fixed;
+  }
+
+  /* ===== HEADER BAR ===== */
+  .header {
+    margin: 0 16px 14px;
+    padding: 14px 16px;
+    background: rgba(15, 23, 38, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 20px;
+    backdrop-filter: blur(25px);
+    -webkit-backdrop-filter: blur(25px);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+  }
+
+  .avatar-box {
+    position: relative;
+    cursor: pointer;
+  }
+
+  .avatar {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid var(--primary);
+    box-shadow: 0 0 14px var(--primary-glow);
+    display: block;
+    transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  }
+
+  .avatar-box:active .avatar {
+    transform: scale(0.92);
+  }
+
+  .brand {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .brand-title {
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--primary);
+    margin-top: 2px;
+    letter-spacing: 0.3px;
+  }
+
+  .status-badge {
+    padding: 6px 12px;
+    border-radius: 30px;
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(32, 215, 117, 0.12);
+    color: var(--primary);
+    border: 1px solid rgba(32, 215, 117, 0.3);
+    flex-shrink: 0;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 6px currentColor;
+  }
+
+  /* ===== MAIN CONTAINER ===== */
+  .container {
+    padding: 0 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* ===== CARD ===== */
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 20px;
+    padding: 16px;
+    backdrop-filter: blur(25px);
+    -webkit-backdrop-filter: blur(25px);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.35);
+  }
+
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .platform-badge {
+    padding: 3px 10px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(255,255,255,0.06);
+    color: var(--text-muted);
+    transition: all 0.25s ease;
+  }
+
+  .platform-badge.youtube { background: rgba(239, 68, 68, 0.18); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.3); }
+  .platform-badge.tiktok { background: rgba(56, 189, 248, 0.18); color: #7DD3FC; border: 1px solid rgba(56, 189, 248, 0.3); }
+  .platform-badge.facebook { background: rgba(59, 130, 246, 0.18); color: #93C5FD; border: 1px solid rgba(59, 130, 246, 0.3); }
+  .platform-badge.hls { background: rgba(245, 158, 11, 0.18); color: #FCD34D; border: 1px solid rgba(245, 158, 11, 0.3); }
+
+  /* ===== INPUT FIELD ===== */
+  .input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    background: rgba(4, 8, 14, 0.75);
+    border: 1.5px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 0 12px;
+    transition: all 0.2s ease;
+  }
+
+  .input-wrap:focus-within {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(32, 215, 117, 0.15);
+  }
+
+  .url-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #fff;
+    font-size: 15px;
+    padding: 14px 4px;
+    font-family: inherit;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .url-input::placeholder {
+    color: var(--text-dim);
+    font-size: 14px;
+  }
+
+  .clear-btn {
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    font-size: 16px;
+    padding: 6px;
+    cursor: pointer;
+    display: none;
+  }
+
+  .input-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .btn-paste {
+    flex: 1;
+    background: linear-gradient(135deg, rgba(32, 215, 117, 0.15), rgba(32, 215, 117, 0.08));
+    border: 1px solid rgba(32, 215, 117, 0.3);
+    color: var(--primary);
+    font-weight: 700;
+    font-size: 14px;
+    padding: 12px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+    transition: transform 0.15s ease;
+  }
+
+  .btn-paste:active {
+    transform: scale(0.95);
+    background: rgba(32, 215, 117, 0.25);
+  }
+
+  /* ===== PREVIEW CARD ===== */
+  .preview-card {
+    display: none;
+    background: rgba(4, 8, 14, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 14px;
+    overflow: hidden;
+    margin-top: 12px;
+  }
+
+  .preview-img-box {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16/9;
+    background: #000;
+  }
+
+  .preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .duration-badge {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    background: rgba(0,0,0,0.8);
+    color: #fff;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .preview-details {
+    padding: 12px;
+  }
+
+  .preview-title {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.4;
+    color: #fff;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .preview-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 4px;
+  }
+
+  /* ===== QUALITY SELECTOR ===== */
+  .quality-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  .q-btn {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.08);
+    color: var(--text-muted);
+    padding: 12px 6px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: 700;
+    text-align: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .q-btn.active {
+    background: rgba(32, 215, 117, 0.18);
+    border-color: var(--primary);
+    color: var(--primary);
+    box-shadow: 0 0 12px rgba(32, 215, 117, 0.2);
+  }
+
+  .q-btn:active {
+    transform: scale(0.95);
+  }
+
+  /* ===== PROGRESS BAR ===== */
+  .progress-box {
+    display: none;
+    background: rgba(4, 8, 14, 0.85);
+    border: 1px solid rgba(32, 215, 117, 0.25);
+    border-radius: 14px;
+    padding: 14px;
+    margin-top: 4px;
+  }
+
+  .progress-header {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 8px;
+  }
+
+  .progress-status {
+    color: var(--primary);
+  }
+
+  .progress-meta {
+    color: var(--text-muted);
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 8px;
+    background: rgba(255,255,255,0.08);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    width: 0%;
+    height: 100%;
+    background: linear-gradient(90deg, #18A85A, var(--primary));
+    border-radius: 4px;
+    transition: width 0.3s ease;
+    box-shadow: 0 0 8px var(--primary-glow);
+  }
+
+  /* ===== MAIN BUTTONS ===== */
+  .action-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 4px;
+  }
+
+  .btn-main {
+    width: 100%;
+    padding: 17px;
+    border: none;
+    border-radius: 18px;
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 0.3px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    transition: transform 0.15s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  }
+
+  .btn-download-phone {
+    background: linear-gradient(135deg, #18A85A, var(--primary));
+    color: #000;
+    box-shadow: 0 8px 25px var(--primary-glow);
+  }
+
+  .btn-download-phone:active {
+    transform: scale(0.96);
+  }
+
+  .btn-download-phone:disabled {
+    background: rgba(255,255,255,0.08);
+    color: var(--text-dim);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+
+  .btn-download-files {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(56, 189, 248, 0.1));
+    border: 1.5px solid var(--accent-blue);
+    color: #E0F2FE;
+    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.18);
+  }
+
+  .btn-download-files:active {
+    transform: scale(0.96);
+    background: rgba(56, 189, 248, 0.3);
+  }
+
+  .btn-download-files:disabled {
+    background: rgba(255,255,255,0.05);
+    border-color: rgba(255,255,255,0.08);
+    color: var(--text-dim);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+
+  .shortcut-opt-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: rgba(13, 21, 32, 0.7);
+    border: 1px solid rgba(255,255,255,0.08);
+    font-size: 12px;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .shortcut-opt-row input {
+    accent-color: var(--primary);
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+
+  .btn-secondary {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--text-muted);
+    padding: 13px;
+    border-radius: 14px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .btn-secondary:active {
+    transform: scale(0.96);
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+  }
+
+  /* ===== RECENT FILES ===== */
+  .file-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+  }
+
+  .file-item:last-child {
+    border-bottom: none;
+  }
+
+  .file-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: rgba(32, 215, 117, 0.12);
+    color: var(--primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    flex-shrink: 0;
+  }
+
+  .file-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .file-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .file-size {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+
+  .btn-save-phone {
+    background: rgba(32, 215, 117, 0.15);
+    border: 1px solid var(--primary);
+    color: var(--primary);
+    padding: 7px 11px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .btn-save-phone:active {
+    background: var(--primary);
+    color: #000;
+  }
+
+  .file-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .btn-save-phone.btn-cam {
+    background: rgba(56, 189, 248, 0.15);
+    border-color: #38BDF8;
+    color: #38BDF8;
+  }
+
+  .btn-save-phone.btn-cam:active {
+    background: #38BDF8;
+    color: #000;
+  }
+
+  /* ===== RESULT READY CARD (CAMERA ROLL SAVE) ===== */
+  .result-card {
+    background: linear-gradient(180deg, rgba(16, 32, 24, 0.95), rgba(9, 17, 13, 0.95));
+    border: 1.5px solid var(--primary);
+    border-radius: 20px;
+    padding: 16px;
+    box-shadow: 0 10px 35px var(--primary-glow);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    animation: fadeInScale 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    margin-top: 6px;
+  }
+
+  @keyframes fadeInScale {
+    from { opacity: 0; transform: scale(0.95); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  .result-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .badge-done {
+    background: var(--primary);
+    color: #000;
+    font-size: 11px;
+    font-weight: 800;
+    padding: 4px 10px;
+    border-radius: 20px;
+    letter-spacing: 0.5px;
+    flex-shrink: 0;
+  }
+
+  .result-filename {
+    font-size: 13px;
+    font-weight: 700;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .video-container {
+    width: 100%;
+    border-radius: 14px;
+    overflow: hidden;
+    background: #000;
+    border: 1px solid rgba(255,255,255,0.1);
+    max-height: 240px;
+  }
+
+  .res-video {
+    width: 100%;
+    max-height: 240px;
+    object-fit: contain;
+    display: block;
+    background: #000;
+  }
+
+  .btn-res-primary {
+    background: linear-gradient(135deg, #18A85A, var(--primary));
+    color: #000;
+    font-size: 15px;
+    font-weight: 800;
+    padding: 15px;
+    border-radius: 14px;
+    text-align: center;
+    text-decoration: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    box-shadow: 0 6px 20px var(--primary-glow);
+    cursor: pointer;
+    border: none;
+  }
+
+  .btn-res-primary:active {
+    transform: scale(0.97);
+  }
+
+  .btn-res-secondary {
+    background: rgba(32, 215, 117, 0.15);
+    border: 1.5px solid var(--primary);
+    color: var(--primary);
+    font-size: 14px;
+    font-weight: 700;
+    padding: 13px;
+    border-radius: 14px;
+    text-align: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+
+  .btn-res-secondary:active {
+    background: var(--primary);
+    color: #000;
+  }
+
+  .btn-res-tertiary {
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.1);
+    color: var(--text-muted);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 11px;
+    border-radius: 12px;
+    text-align: center;
+    text-decoration: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .cr-guide-box {
+    background: rgba(0, 0, 0, 0.5);
+    border: 1px solid rgba(32, 215, 117, 0.25);
+    border-radius: 14px;
+    padding: 13px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-muted);
+  }
+
+  .cr-guide-title {
+    font-weight: 800;
+    color: var(--primary);
+    margin-bottom: 8px;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .cr-step {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 6px;
+    align-items: flex-start;
+  }
+
+  .cr-num {
+    background: rgba(32, 215, 117, 0.2);
+    color: var(--primary);
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+
+  .cr-step b {
+    color: #fff;
+  }
+
+  .cr-note {
+    font-size: 11px;
+    color: #38BDF8;
+    margin-top: 6px;
+    font-weight: 700;
+    padding-top: 6px;
+    border-top: 1px dashed rgba(255,255,255,0.1);
+  }
+
+  /* ===== MODAL POPUP (DONATE) ===== */
+  .modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.75);
+    backdrop-filter: blur(15px);
+    -webkit-backdrop-filter: blur(15px);
+    z-index: 999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+  }
+
+  .modal-overlay.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .modal-box {
+    width: 100%;
+    max-width: 340px;
+    background: #0E1724;
+    border: 1px solid rgba(32, 215, 117, 0.3);
+    border-radius: 24px;
+    padding: 24px 20px;
+    text-align: center;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.6);
+    transform: scale(0.92);
+    transition: transform 0.25s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  }
+
+  .modal-overlay.open .modal-box {
+    transform: scale(1);
+  }
+
+  .modal-avatar {
+    width: 86px;
+    height: 86px;
+    border-radius: 50%;
+    border: 3px solid var(--primary);
+    box-shadow: 0 0 25px var(--primary-glow);
+    margin: 0 auto 12px;
+    display: block;
+    object-fit: cover;
+  }
+
+  .modal-title {
+    font-size: 18px;
+    font-weight: 800;
+    color: #fff;
+  }
+
+  .modal-tag {
+    font-size: 12px;
+    color: var(--primary);
+    font-weight: 700;
+    margin-top: 4px;
+  }
+
+  .modal-quote {
+    font-size: 13px;
+    color: var(--text-muted);
+    margin: 14px 0;
+    line-height: 1.5;
+    font-style: italic;
+  }
+
+  .btn-close-modal {
+    width: 100%;
+    padding: 12px;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.12);
+    color: #fff;
+    border-radius: 12px;
+    font-weight: 700;
+    font-size: 14px;
+    cursor: pointer;
+  }
+
+  /* ===== TOAST ===== */
+  .toast {
+    position: fixed;
+    top: calc(var(--safe-top) + 16px);
+    left: 50%;
+    transform: translateX(-50%) translateY(-30px);
+    background: rgba(15, 23, 42, 0.95);
+    border: 1px solid var(--primary);
+    color: #fff;
+    padding: 12px 20px;
+    border-radius: 30px;
+    font-size: 13px;
+    font-weight: 700;
+    z-index: 9999;
+    opacity: 0;
+    pointer-events: none;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    max-width: 90%;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .spinner {
+    width: 20px;
+    height: 20px;
+    border: 2px solid rgba(0,0,0,0.3);
+    border-top-color: #000;
+    border-radius: 50%;
+    animation: spin 0.6s linear infinite;
+    display: none;
+  }
+
+  .btn-main.loading .spinner { display: block; }
+  .btn-main.loading .btn-text { display: none; }
+  .btn-download-files .spinner { border-color: rgba(224,242,254,0.3); border-top-color: #38BDF8; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+  <!-- Header -->
+  <header class="header">
+    <div class="avatar-box" id="btnOpenDonate" title="Bấm xem donate Vũ Hách Nôi">
+      <img src="/icons/vu_face.png" class="avatar" alt="Vũ Hách Nôi">
+    </div>
+    <div class="brand">
+      <div class="brand-title">VU DOWNLOADER FINAL</div>
+      <div class="brand-sub">Tải Trực Tiếp Về iPhone 12</div>
+    </div>
+    <div class="status-badge" id="statusBadge">
+      <span class="dot"></span>
+      <span id="statusText">Sẵn sàng</span>
+    </div>
+  </header>
+
+  <div class="container">
+
+    <!-- Input Card -->
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">📡 Dán link video</span>
+        <span class="platform-badge" id="platformBadge">Tự nhận diện</span>
+      </div>
+
+      <div class="input-wrap">
+        <input 
+          type="url" 
+          class="url-input" 
+          id="urlInput" 
+          placeholder="Dán link YouTube, TikTok, Douyin, FB..." 
+          autocomplete="off" 
+          autocorrect="off" 
+          spellcheck="false"
+        >
+        <button class="clear-btn" id="btnClear">✕</button>
+      </div>
+
+      <div class="input-actions">
+        <button class="btn-paste" id="btnPaste">
+          <span>📋</span> Dán Link Nhanh
+        </button>
+      </div>
+
+      <!-- Live Video Preview -->
+      <div class="preview-card" id="previewCard">
+        <div class="preview-img-box">
+          <img class="preview-img" id="previewImg" src="" alt="Thumbnail">
+          <span class="duration-badge" id="previewDuration">00:00</span>
+        </div>
+        <div class="preview-details">
+          <div class="preview-title" id="previewTitle">...</div>
+          <div class="preview-meta" id="previewUploader">...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Quality Card -->
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">⚡ Chọn định dạng tải</span>
+      </div>
+      <div class="quality-grid">
+        <div class="q-btn active" data-q="best">🏆 Tốt nhất</div>
+        <div class="q-btn" data-q="1080">1080p FHD</div>
+        <div class="q-btn" data-q="720">720p HD</div>
+        <div class="q-btn" data-q="480">480p SD</div>
+        <div class="q-btn" data-q="mp3">🎵 MP3 320k</div>
+        <div class="q-btn" data-q="audio">🎶 M4A Audio</div>
+      </div>
+    </div>
+
+    <!-- Progress Box -->
+    <div class="progress-box" id="progressBox">
+      <div class="progress-header">
+        <span class="progress-status" id="progressStatus">Đang chuẩn bị file...</span>
+        <span class="progress-meta" id="progressMeta">0%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+    </div>
+
+    <!-- Primary Actions: 1. Gallery / Camera Roll  OR  2. Files App -->
+    <div class="action-buttons">
+      <button class="btn-main btn-download-phone" id="btnDownloadCameraRoll" disabled>
+        <span class="btn-text">📸 TẢI LƯU VÀO KHO ẢNH (CAMERA ROLL)</span>
+        <div class="spinner"></div>
+      </button>
+
+      <button class="btn-main btn-download-files" id="btnDownloadToFiles" disabled>
+        <span class="btn-text">📂 TẢI VỀ ỨNG DỤNG TỆP (FILES)</span>
+        <div class="spinner"></div>
+      </button>
+
+      <a id="btnSwitchHttps" class="shortcut-opt-row" style="display:none; text-decoration:none; color:#FCD34D; border-color:rgba(245,158,11,0.4);" href="#">
+        <span>🔒 Chạm mở chế độ <b>HTTPS</b> để bật nút Lưu thẳng Kho Ảnh</span>
+        <span>➔</span>
+      </a>
+
+      <button class="btn-main btn-secondary" id="btnDownloadPC" style="display:none;">
+        🖥️ Tùy chọn: Gửi sang Desktop PC tải 16 luồng
+      </button>
+    </div>
+
+    <!-- RESULT READY CARD (CAMERA ROLL SAVE & NATIVE STREAM) -->
+    <div class="result-card" id="resultCard" style="display:none;">
+      <div class="result-header">
+        <span class="badge-done" id="resultBadge">✨ CHUẨN IPHONE</span>
+        <span class="result-filename" id="resultFileName">video.mp4</span>
+      </div>
+
+      <!-- Native Inline Video Player -->
+      <div class="video-container" id="videoContainer">
+        <video id="resultVideo" controls playsinline webkit-playsinline preload="metadata" class="res-video"></video>
+      </div>
+
+      <!-- Native Inline Audio Player -->
+      <div id="audioContainer" style="display:none; padding: 8px 0;">
+        <audio id="resultAudio" controls style="width:100%;"></audio>
+      </div>
+
+      <!-- Action 1 (HTTPS WebShare Pre-buffered): Instant iOS Share Sheet -> "Lưu video" straight to Camera Roll! -->
+      <button id="btnWebShareRoll" class="btn-res-primary" type="button" style="display:none;">
+        <span>📸</span> BẤM LƯU VÀO KHO ẢNH (CHỌN "LƯU VIDEO")
+      </button>
+
+      <!-- Action 2: Direct download to Files app (NEVER combine target=_blank with download on iOS!) -->
+      <a id="btnDownloadFiles" class="btn-res-tertiary" download href="#">
+        <span>📂</span> Tải về ứng dụng Tệp (Files)
+      </a>
+
+      <!-- Action 3: Native Safari video player fallback -->
+      <a id="btnOpenSafariPlayer" class="btn-res-tertiary" target="_blank" rel="noopener" href="#">
+        <span>🎬</span> Xem video toàn màn hình
+      </a>
+
+      <!-- Step-by-step Camera Roll guide -->
+      <div class="cr-guide-box" id="crGuideBox">
+        <div class="cr-guide-title" id="crGuideTitle">📸 HƯỚNG DẪN LƯU VÀO KHO ẢNH (1 CHẠM):</div>
+        <div class="cr-step">
+          <span class="cr-num">1</span>
+          <span id="crStep1">Bấm nút xanh <b>"BẤM LƯU VÀO KHO ẢNH"</b> ở trên để bật bảng chia sẻ iPhone.</span>
+        </div>
+        <div class="cr-step">
+          <span class="cr-num">2</span>
+          <span id="crStep2">Chọn dòng <b>"Lưu video"</b> (Save Video) ➔ Video vào ngay <b>Album Ảnh (Photos)</b>!</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Recent Files Available for iPhone -->
+    <div class="card" id="recentCard">
+      <div class="card-header">
+        <span class="card-title">📂 File sẵn sàng tải về iPhone</span>
+        <span style="font-size:11px; color:var(--primary); cursor:pointer;" id="btnRefreshFiles">🔄 Làm mới</span>
+      </div>
+      <div id="fileList">
+        <div style="font-size:12px; color:var(--text-dim); text-align:center; padding:12px 0;">Đang kiểm tra thư viện file...</div>
+      </div>
+    </div>
+
+    <!-- iPhone App Profile Card -->
+    <div class="card" id="shortcutCard">
+      <div class="card-header">
+        <span class="card-title" id="profileCardTitle">📲 Cài Đặt App & Chứng Chỉ iPhone 12</span>
+      </div>
+      <div style="font-size:12px; line-height:1.6; color:var(--text-muted);">
+        <a href="/VU_DOWNLOADER_FINAL.mobileconfig" id="btnInstallProfile" class="btn-res-secondary" style="text-decoration:none; margin-bottom:10px; padding:11px; font-size:13px;">
+          <span>📲</span> Cài / Cập Nhật Icon App + Chứng Chỉ HTTPS
+        </a>
+        <div id="localCertTip" style="background:rgba(4,8,14,0.7); border-radius:12px; padding:11px; border:1px solid rgba(32,215,117,0.2); font-size:11.5px;">
+          <b>Bật tin cậy chứng chỉ 1 lần duy nhất (để nút Lưu Ảnh hiện bảng "Lưu video"):</b><br>
+          Vào <b>Cài đặt ➔ Cài đặt chung ➔ Giới thiệu ➔ Cài đặt tin cậy chứng nhận</b> ➔ Bật xanh <b>VU DOWNLOADER ROOT CA</b>.
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Donate Modal -->
+  <div class="modal-overlay" id="donateModal">
+    <div class="modal-box">
+      <img src="/icons/vu_face.png" class="modal-avatar" alt="Vũ Hách Nôi">
+      <div class="modal-title">VŨ HÁCH NÔI</div>
+      <div class="modal-tag">MASTER LIQUID GLASS DEVELOPER</div>
+      <div class="modal-quote">
+        “Hôi nách mới là phong cách.<br>
+        Tải video trực tiếp về iPhone siêu tốc!”
+      </div>
+      <div style="font-size:12px; color:var(--text-muted); margin-bottom:16px;">
+        Cảm ơn bạn đã tin dùng sản phẩm của Phong Vũ!
+      </div>
+      <button class="btn-close-modal" id="btnCloseDonate">Đóng</button>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast" id="toast">
+    <span id="toastIcon">✅</span>
+    <span id="toastMsg">Thành công!</span>
+  </div>
+
+<script>
+const $ = s => document.querySelector(s);
+let selectedQuality = "best";
+let activeJobId = null;
+let pollTimer = null;
+
+function haptic(ms = 12) {
+  if (window.navigator?.vibrate) {
+    try { window.navigator.vibrate(ms); } catch(e){}
+  }
+}
+
+function showToast(msg, icon = "✅", ms = 2400) {
+  const t = $("#toast");
+  $("#toastMsg").textContent = msg;
+  $("#toastIcon").textContent = icon;
+  t.classList.add("show");
+  setTimeout(() => t.classList.remove("show"), ms);
+}
+
+// Platform Auto-Detector
+function detectPlatform(url) {
+  const u = url.toLowerCase();
+  const b = $("#platformBadge");
+  if (u.includes("youtube.com") || u.includes("youtu.be")) {
+    b.className = "platform-badge youtube";
+    b.textContent = "🔴 YouTube";
+  } else if (u.includes("tiktok.com")) {
+    b.className = "platform-badge tiktok";
+    b.textContent = "🎵 TikTok";
+  } else if (u.includes("facebook.com") || u.includes("fb.watch")) {
+    b.className = "platform-badge facebook";
+    b.textContent = "🔵 Facebook";
+  } else if (u.includes("douyin.com")) {
+    b.className = "platform-badge tiktok";
+    b.textContent = "🎭 Douyin";
+  } else if (u.includes(".m3u8")) {
+    b.className = "platform-badge hls";
+    b.textContent = "🔥 Luồng HLS";
+  } else if (u) {
+    b.className = "platform-badge";
+    b.textContent = "🌐 Web Video";
+  } else {
+    b.className = "platform-badge";
+    b.textContent = "Tự nhận diện";
+  }
+}
+
+// Fetch Video Preview
+let previewDebounce = null;
+async function fetchPreview(url) {
+  if (!url || !url.startsWith("http")) {
+    $("#previewCard").style.display = "none";
+    return;
+  }
+  clearTimeout(previewDebounce);
+  previewDebounce = setTimeout(async () => {
+    try {
+      const res = await fetch("/api/info", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+        signal: AbortSignal.timeout(8000)
+      });
+      const data = await res.json();
+      if (data.status === "success" && data.title) {
+        $("#previewTitle").textContent = data.title;
+        $("#previewUploader").textContent = data.uploader || "Đã trích xuất";
+        $("#previewDuration").textContent = data.duration || "Video";
+        if (data.thumbnail) {
+          $("#previewImg").src = data.thumbnail;
+        }
+        $("#previewCard").style.display = "block";
+      }
+    } catch(e) {}
+  }, 400);
+}
+
+const urlInput = $("#urlInput");
+const btnClear = $("#btnClear");
+const btnDownloadCameraRoll = $("#btnDownloadCameraRoll");
+const btnDownloadToFiles = $("#btnDownloadToFiles");
+const btnDownloadPC = $("#btnDownloadPC");
+const btnSwitchHttps = $("#btnSwitchHttps");
+
+if (!window.isSecureContext && window.location.protocol === "http:") {
+  btnSwitchHttps.style.display = "flex";
+  btnSwitchHttps.href = `https://${window.location.hostname}:7789/`;
+}
+
+urlInput.addEventListener("input", () => {
+  const val = urlInput.value.trim();
+  btnClear.style.display = val ? "block" : "none";
+  btnDownloadCameraRoll.disabled = !val;
+  btnDownloadToFiles.disabled = !val;
+  btnDownloadPC.style.display = (val && !isCloudMode) ? "block" : "none";
+  detectPlatform(val);
+  fetchPreview(val);
+});
+
+btnClear.onclick = () => {
+  haptic();
+  urlInput.value = "";
+  urlInput.dispatchEvent(new Event("input"));
+  $("#previewCard").style.display = "none";
+};
+
+// Paste Button
+$("#btnPaste").onclick = async () => {
+  haptic(15);
+  try {
+    const text = await navigator.clipboard.readText();
+    if (text) {
+      urlInput.value = text.trim();
+      urlInput.dispatchEvent(new Event("input"));
+      showToast("Đã dán liên kết!");
+    } else {
+      showToast("Clipboard trống!", "⚠️");
+      urlInput.focus();
+    }
+  } catch (e) {
+    urlInput.focus();
+    showToast("Chạm vào ô nhập và bấm 'Dán'!", "ℹ️");
+  }
+};
+
+// Quality Selector
+document.querySelectorAll(".q-btn").forEach(btn => {
+  btn.onclick = () => {
+    haptic(10);
+    document.querySelectorAll(".q-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    selectedQuality = btn.dataset.q;
+  };
+});
+
+function setDownloadLoading(activeBtn, isLoading) {
+  if (isLoading) {
+    activeBtn.classList.add("loading");
+    btnDownloadCameraRoll.disabled = true;
+    btnDownloadToFiles.disabled = true;
+  } else {
+    btnDownloadCameraRoll.classList.remove("loading");
+    btnDownloadToFiles.classList.remove("loading");
+    const hasUrl = !!urlInput.value.trim();
+    btnDownloadCameraRoll.disabled = !hasUrl;
+    btnDownloadToFiles.disabled = !hasUrl;
+  }
+}
+
+function triggerCleanFileDownload(fileUrl, filename) {
+  const a = document.createElement("a");
+  a.href = fileUrl;
+  a.download = filename;
+  // Never combine target="_blank" with download on iOS Safari/WebKit
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+// DIRECT DOWNLOAD TO IPHONE (destination: "camera_roll" | "files")
+async function startPhoneDownload(destination, clickedBtn) {
+  haptic(20);
+  const url = urlInput.value.trim();
+  if (!url) return;
+
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  $("#resultCard").style.display = "none";
+  window._readyShareFile = null;
+  try { $("#resultVideo").pause(); $("#resultAudio").pause(); } catch(e){}
+
+  setDownloadLoading(clickedBtn, true);
+
+  const box = $("#progressBox");
+  const pStatus = $("#progressStatus");
+  const pMeta = $("#progressMeta");
+  const pFill = $("#progressFill");
+
+  box.style.display = "block";
+  pStatus.textContent = destination === "files"
+    ? "Đang chuẩn bị tải về Ứng dụng Tệp..."
+    : "Đang kéo & tối ưu cho Camera Roll...";
+  pMeta.textContent = "Khởi tạo...";
+  pFill.style.width = "10%";
+
+  try {
+    const res = await fetch("/api/prepare_phone_download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, quality: selectedQuality }),
+      signal: AbortSignal.timeout(12000)
+    });
+    const data = await res.json();
+    if (data.status !== "success" || !data.job_id) {
+      showToast(data.message || "Lỗi khởi tạo tải", "⚠️");
+      setDownloadLoading(clickedBtn, false);
+      box.style.display = "none";
+      return;
+    }
+
+    activeJobId = data.job_id;
+
+    pollTimer = setInterval(async () => {
+      try {
+        const jres = await fetch(`/api/job_status?id=${activeJobId}`);
+        const jdata = await jres.json();
+
+        if (jdata.status === "downloading" || jdata.status === "converting") {
+          if (jdata.status === "converting") {
+            pStatus.textContent = jdata.progress || "Đang tối ưu H.264/AAC cho iPhone...";
+            pFill.style.width = "92%";
+            pMeta.textContent = "Đang xử lý...";
+          } else {
+            pStatus.textContent = "Đang kéo dữ liệu...";
+            const pct = parseInt(jdata.progress) || 30;
+            pFill.style.width = Math.max(pct, 15) + "%";
+            const metaParts = [];
+            if (jdata.progress) metaParts.push(jdata.progress);
+            if (jdata.speed) metaParts.push(jdata.speed);
+            if (jdata.eta) metaParts.push(`còn ${jdata.eta}`);
+            pMeta.textContent = metaParts.join(" · ") || "Đang xử lý...";
+          }
+        } else if (jdata.status === "done" && jdata.file_url) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+
+          const isAudio = jdata.filename.endsWith(".mp3") || jdata.filename.endsWith(".m4a");
+          const resCard = $("#resultCard");
+          const resTitle = $("#resultFileName");
+          const resVid = $("#resultVideo");
+          const resAud = $("#resultAudio");
+          const vidBox = $("#videoContainer");
+          const audBox = $("#audioContainer");
+          const guideBox = $("#crGuideBox");
+          const btnSafari = $("#btnOpenSafariPlayer");
+          const btnWebShare = $("#btnWebShareRoll");
+          const btnFiles = $("#btnDownloadFiles");
+
+          // Pre-buffer MP4/Audio into RAM on HTTPS (<= 250MB) so navigator.share fires in 0ms inside click gesture!
+          window._readyShareFile = null;
+          const isStandalone = (window.navigator.standalone === true) || window.matchMedia("(display-mode: standalone)").matches;
+          const needWebShare = (destination === "camera_roll" || isStandalone);
+          const canWebShareEnv = needWebShare && window.isSecureContext && navigator.share && navigator.canShare;
+          const withinMemLimit = !jdata.file_size || jdata.file_size <= 262144000;
+
+          if (canWebShareEnv && withinMemLimit) {
+            pFill.style.width = "96%";
+            pMeta.textContent = "96%";
+            pStatus.textContent = "Đang nạp vào bộ nhớ App iPhone...";
+            try {
+              const resp = await fetch(jdata.file_url);
+              const blob = await resp.blob();
+              const mimeType = jdata.filename.endsWith(".mp3")
+                ? "audio/mpeg"
+                : (jdata.filename.endsWith(".m4a") ? "audio/mp4" : "video/mp4");
+              const fObj = new File([blob], jdata.filename, { type: mimeType });
+              if (navigator.canShare({ files: [fObj] })) {
+                window._readyShareFile = fObj;
+              }
+            } catch (e) {}
+          }
+
+          pFill.style.width = "100%";
+          pMeta.textContent = "100%";
+          pStatus.textContent = "Hoàn tất!";
+
+          resTitle.textContent = jdata.filename;
+          btnFiles.href = jdata.file_url;
+          btnFiles.download = jdata.filename;
+
+          if (isAudio) {
+            $("#resultBadge").textContent = "🎵 AUDIO SẴN SÀNG";
+            vidBox.style.display = "none";
+            audBox.style.display = "block";
+            resAud.src = jdata.view_url;
+            btnSafari.style.display = "none";
+            guideBox.style.display = "none";
+            if (window._readyShareFile) {
+              btnWebShare.style.display = "flex";
+              btnWebShare.className = "btn-res-primary";
+              btnWebShare.innerHTML = '<span>📥</span> BẤM LƯU NHẠC VÀO TỆP (FILES)';
+              btnWebShare.onclick = async () => {
+                haptic(18);
+                try {
+                  showToast('👉 Chọn "Lưu vào Tệp" (Save to Files)!', "📂", 4000);
+                  await navigator.share({ files: [window._readyShareFile], title: jdata.filename });
+                  showToast("✅ Đã lưu nhạc thành công!");
+                } catch (err) {
+                  if (err && err.name !== "AbortError") triggerCleanFileDownload(jdata.file_url, jdata.filename);
+                }
+              };
+              btnFiles.className = "btn-res-tertiary";
+              btnFiles.innerHTML = "<span>📂</span> Hoặc tải trực tiếp (Safari)";
+            } else {
+              btnWebShare.style.display = "none";
+              btnFiles.className = "btn-res-primary";
+              btnFiles.innerHTML = "<span>📥</span> LƯU FILE NHẠC VỀ IPHONE (TỆP)";
+            }
+          } else {
+            $("#resultBadge").textContent = "✨ CHUẨN IPHONE";
+            audBox.style.display = "none";
+            vidBox.style.display = "block";
+            resVid.src = jdata.view_url;
+            btnSafari.style.display = isStandalone ? "none" : "flex";
+            btnSafari.href = jdata.view_url;
+            guideBox.style.display = "block";
+
+            if (window._readyShareFile) {
+              btnWebShare.style.display = "flex";
+              btnWebShare.className = "btn-res-primary";
+              if (destination === "files") {
+                btnWebShare.innerHTML = '<span>📂</span> BẤM LƯU VÀO TỆP (CHỌN "LƯU VÀO TỆP")';
+                $("#crGuideTitle").textContent = "📂 HƯỚNG DẪN LƯU VÀO ỨNG DỤNG TỆP (1 CHẠM):";
+                $("#crStep1").innerHTML = 'Bấm nút xanh ở trên để bật bảng chia sẻ ngay trong App.';
+                $("#crStep2").innerHTML = 'Chọn <b>"Lưu vào Tệp"</b> (Save to Files) ➔ Lưu ngay vào máy không cần Safari!';
+              } else {
+                btnWebShare.innerHTML = '<span>📸</span> BẤM LƯU VÀO KHO ẢNH (CHỌN "LƯU VIDEO")';
+                $("#crGuideTitle").textContent = "📸 HƯỚNG DẪN LƯU VÀO KHO ẢNH (1 CHẠM):";
+                $("#crStep1").innerHTML = 'Bấm nút xanh <b>"BẤM LƯU VÀO KHO ẢNH"</b> ở trên ngay trong App.';
+                $("#crStep2").innerHTML = 'Chọn dòng <b>"Lưu video"</b> (Save Video) ➔ Video vào ngay <b>Kho Ảnh (Photos)</b>!';
+              }
+              btnWebShare.onclick = async () => {
+                haptic(18);
+                try {
+                  showToast(destination === "files" ? '👉 Chọn "Lưu vào Tệp"!' : '👉 Chọn "Lưu video" để đưa vào Kho Ảnh!', "📲", 4000);
+                  await navigator.share({
+                    files: [window._readyShareFile],
+                    title: jdata.filename
+                  });
+                  showToast(destination === "files" ? "✅ Đã lưu vào Ứng dụng Tệp!" : "✅ Đã lưu vào Kho Ảnh (Camera Roll)!");
+                } catch (err) {
+                  if (err && err.name !== "AbortError") {
+                    triggerCleanFileDownload(jdata.file_url, jdata.filename);
+                  }
+                }
+              };
+              btnFiles.style.display = isStandalone ? "none" : "flex";
+              btnFiles.className = "btn-res-tertiary";
+              btnFiles.innerHTML = "<span>📂</span> Tải về ứng dụng Tệp (Files)";
+            } else {
+              btnWebShare.style.display = "none";
+              btnFiles.style.display = "flex";
+              btnFiles.className = "btn-res-primary";
+              btnFiles.innerHTML = destination === "files"
+                ? "<span>📥</span> LƯU VÀO ỨNG DỤNG TỆP (FILES)"
+                : "<span>📥</span> TẢI VỀ TỆP ➔ MỞ CHIA SẺ LƯU ẢNH";
+              $("#crGuideTitle").textContent = "📸 CÁCH ĐƯA VÀO KHO ẢNH (PHOTOS):";
+              $("#crStep1").innerHTML = 'Bấm <b>Tải về Tệp</b> (hoặc mở app <b>Tệp &gt; Tải về</b>) ➔ mở video.';
+              $("#crStep2").innerHTML = 'Bấm nút <b>Chia sẻ ⬆️</b> ➔ chọn <b>"Lưu video"</b> là vào Kho Ảnh.';
+            }
+          }
+
+          resCard.style.display = "flex";
+          resCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+          setDownloadLoading(clickedBtn, false);
+          loadRecentFiles();
+
+          if ((destination === "files" || isAudio) && !(isStandalone && window._readyShareFile)) {
+            showToast("📂 Đang tải về ứng dụng Tệp (Files)...", "📥", 4000);
+            triggerCleanFileDownload(jdata.file_url, jdata.filename);
+          } else if (window._readyShareFile) {
+            showToast(destination === "files" ? '📂 Sẵn sàng! Bấm nút xanh ➔ "Lưu vào Tệp"' : '📸 Sẵn sàng! Bấm nút xanh ➔ Chọn "Lưu video"', "✨", 4500);
+          } else {
+            showToast("🎉 Đã xong! Chọn lưu vào Tệp hoặc Kho Ảnh", "📸", 4000);
+          }
+        } else if (jdata.status === "error") {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          pStatus.textContent = "Lỗi khi xử lý file";
+          pFill.style.width = "0%";
+          pMeta.textContent = "Lỗi";
+          showToast(jdata.error || "Không thể tải video", "❌");
+          setDownloadLoading(clickedBtn, false);
+        }
+      } catch (e) {}
+    }, 1000);
+
+  } catch (e) {
+    showToast("Không kết nối được server tải!", "❌");
+    setDownloadLoading(clickedBtn, false);
+    box.style.display = "none";
+  }
+}
+
+btnDownloadCameraRoll.onclick = () => startPhoneDownload("camera_roll", btnDownloadCameraRoll);
+btnDownloadToFiles.onclick = () => startPhoneDownload("files", btnDownloadToFiles);
+
+// Secondary: Send to Desktop PC
+btnDownloadPC.onclick = async () => {
+  haptic(15);
+  const url = urlInput.value.trim();
+  if (!url) return;
+  try {
+    const res = await fetch("/api/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, quality: selectedQuality, auto_start: true })
+    });
+    const data = await res.json();
+    if (data.status === "success") {
+      showToast("Đã gửi sang Desktop PC tải!");
+      setTimeout(loadRecentFiles, 2000);
+    } else {
+      showToast(data.message || "Chưa mở app PC", "⚠️");
+    }
+  } catch(e) {
+    showToast("Lỗi gửi sang PC", "⚠️");
+  }
+};
+
+function escHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// Live Ping Health Check
+let isCloudMode = false;
+async function checkServerStatus() {
+  const badge = $("#statusBadge");
+  const txt = $("#statusText");
+  try {
+    const res = await fetch("/api/ping", { signal: AbortSignal.timeout(4000) });
+    const data = await res.json();
+    isCloudMode = !!data.cloud_mode;
+    badge.style.color = "var(--primary)";
+    badge.style.borderColor = "rgba(32, 215, 117, 0.3)";
+    badge.style.background = "rgba(32, 215, 117, 0.12)";
+    if (isCloudMode) {
+      txt.textContent = "Cloud 24/7 OK";
+      btnDownloadPC.style.display = "none";
+      $("#localCertTip").style.display = "none";
+      $("#profileCardTitle").textContent = "☁️ Cài App Độc Lập 24/7 (Không Cần PC)";
+      $("#btnInstallProfile").innerHTML = "<span>📲</span> Cài App Độc Lập Lên Màn Hình Chính";
+    } else {
+      txt.textContent = data.bridge_connected ? "PC + iPhone OK" : "iPhone Sẵn sàng";
+    }
+  } catch (e) {
+    badge.style.color = "var(--danger)";
+    badge.style.borderColor = "rgba(239, 68, 68, 0.4)";
+    badge.style.background = "rgba(239, 68, 68, 0.12)";
+    txt.textContent = "Mất kết nối";
+  }
+}
+checkServerStatus();
+setInterval(checkServerStatus, 15000);
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+async function shareRecentFile(btn, encName, fileName, ext, mode) {
+  haptic(15);
+  const mimeType = ext === "mp3" ? "audio/mpeg" : (ext === "m4a" ? "audio/mp4" : "video/mp4");
+  if (btn._cachedFile && navigator.share && navigator.canShare) {
+    try {
+      showToast(mode === "files" ? '👉 Chọn "Lưu vào Tệp"!' : '👉 Chọn "Lưu video" trên bảng!', "📲", 3500);
+      await navigator.share({ files: [btn._cachedFile], title: fileName });
+      showToast(mode === "files" ? "✅ Đã lưu vào Tệp!" : "✅ Đã lưu vào Kho Ảnh!");
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+  }
+  const origText = btn.textContent;
+  btn.textContent = "⏳ Nạp...";
+  try {
+    const resp = await fetch(`/api/download_file/${encName}`);
+    const blob = await resp.blob();
+    const fObj = new File([blob], fileName, { type: mimeType });
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [fObj] })) {
+      btn._cachedFile = fObj;
+      try {
+        await navigator.share({ files: [fObj], title: fileName });
+        showToast(mode === "files" ? "✅ Đã lưu vào Tệp!" : "✅ Đã lưu vào Kho Ảnh!");
+      } catch (err) {
+        if (err && err.name !== "AbortError") {
+          btn.textContent = mode === "files" ? "📂 Bấm Lưu!" : "📸 Bấm Lưu!";
+          showToast('✅ Đã nạp xong! Bấm lại nút vừa rồi!', "📲", 4000);
+          return;
+        }
+      }
+    } else if (mode === "files") {
+      triggerCleanFileDownload(`/api/download_file/${encName}`, fileName);
+    } else {
+      window.open(`/api/view_video/${encName}`, "_blank");
+    }
+  } catch (e) {
+    window.open(`/api/view_video/${encName}`, "_blank");
+  }
+  btn.textContent = origText;
+}
+
+// Load Recent Files
+async function loadRecentFiles() {
+  try {
+    const res = await fetch("/api/recent_files");
+    const data = await res.json();
+    const list = $("#fileList");
+    if (!data.files || data.files.length === 0) {
+      list.innerHTML = `<div style="font-size:12px; color:var(--text-dim); text-align:center; padding:12px 0;">Chưa có file nào sẵn sàng</div>`;
+      return;
+    }
+    const isStandalone = (window.navigator.standalone === true) || window.matchMedia("(display-mode: standalone)").matches;
+    list.innerHTML = data.files.slice(0, 8).map(f => {
+      const isAudio = f.ext === "mp3" || f.ext === "m4a";
+      const icon = isAudio ? "🎵" : "🎬";
+      const safeName = escHtml(f.name);
+      const encName = encodeURIComponent(f.name);
+      const filesBtnHtml = (isStandalone && window.isSecureContext && navigator.share)
+        ? `<button type="button" class="btn-save-phone" data-enc="${encName}" data-name="${safeName}" data-ext="${f.ext}" onclick="shareRecentFile(this, this.dataset.enc, this.dataset.name, this.dataset.ext, 'files')" title="Lưu vào Tệp">📥 Tệp</button>`
+        : `<a class="btn-save-phone" href="/api/download_file/${encName}" download="${safeName}" title="Tải về ứng dụng Tệp">📥 Tệp</a>`;
+      return `
+        <div class="file-item">
+          <div class="file-icon">${icon}</div>
+          <div class="file-info">
+            <div class="file-name" title="${safeName}">${safeName}</div>
+            <div class="file-size">${f.size_mb} MB · Sẵn sàng lưu</div>
+          </div>
+          <div class="file-actions">
+            ${!isAudio ? `
+              <button type="button" class="btn-save-phone btn-cam" data-enc="${encName}" data-name="${safeName}" data-ext="${f.ext}" onclick="shareRecentFile(this, this.dataset.enc, this.dataset.name, this.dataset.ext, 'photos')" title="Lưu vào Kho Ảnh">
+                📸 Lưu Ảnh
+              </button>
+            ` : ''}
+            ${filesBtnHtml}
+          </div>
+        </div>
+      `;
+    }).join("");
+  } catch (e) {
+    $("#fileList").innerHTML = `<div style="font-size:12px; color:var(--text-dim); text-align:center; padding:12px 0;">Không thể tải danh sách</div>`;
+  }
+}
+loadRecentFiles();
+$("#btnRefreshFiles").onclick = () => { haptic(); loadRecentFiles(); };
+
+// Donate Modal
+$("#btnOpenDonate").onclick = () => {
+  haptic(15);
+  $("#donateModal").classList.add("open");
+};
+$("#btnCloseDonate").onclick = () => {
+  haptic(10);
+  $("#donateModal").classList.remove("open");
+};
+$("#donateModal").onclick = (e) => {
+  if (e.target === $("#donateModal")) {
+    $("#donateModal").classList.remove("open");
+  }
+};
+</script>
+</body>
+</html>
