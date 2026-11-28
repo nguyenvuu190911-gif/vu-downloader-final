@@ -1,4 +1,4 @@
-const CACHE = "vu-dl-v3";
+const CACHE = "vu-dl-v5";
 const ASSETS = ["/", "/icons/apple-touch-icon.png", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/vu_face.png"];
 
 self.addEventListener("install", e => {
@@ -17,7 +17,6 @@ self.addEventListener("activate", e => {
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;
   if (e.request.url.includes("/api/") || e.request.headers.get("range")) return;
-  // Network-first for HTML & app assets so updates apply immediately while offline shell still works
   e.respondWith(
     fetch(e.request)
       .then(resp => {

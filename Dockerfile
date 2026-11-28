@@ -5,14 +5,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=7860
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg curl unzip ca-certificates \
+    ffmpeg aria2 curl unzip ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Deno for YouTube n-sig JS challenges
 RUN curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh
 
-# Install yt-dlp with curl_cffi (Chrome impersonation for TikTok/Douyin/IG)
-RUN pip install --no-cache-dir "yt-dlp[default,curl-cffi]"
+# Install yt-dlp nightly with curl_cffi (Chrome impersonation for TikTok/Douyin/IG)
+RUN pip install --no-cache-dir -U --pre "yt-dlp[default,curl-cffi]"
 
 # Non-root user UID 1000 (Hugging Face Spaces standard)
 RUN useradd -m -u 1000 user

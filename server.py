@@ -58,10 +58,13 @@ MIME = {
     ".mov": "video/quicktime",
     ".mp3": "audio/mpeg",
     ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
     ".webm": "video/webm",
     ".mkv": "video/x-matroska",
     ".srt": "text/plain; charset=utf-8",
     ".vtt": "text/vtt; charset=utf-8",
+    ".ass": "text/plain; charset=utf-8",
     ".shortcut": "application/octet-stream",
     ".mobileconfig": "application/x-apple-aspen-config",
     ".cer": "application/pkix-cert",
@@ -136,6 +139,44 @@ def _find_ffprobe_exe():
     return "ffprobe"
 
 
+def _find_aria2_exe():
+    return shutil.which("aria2c")
+
+
+def _clean_and_resolve_url(raw_input):
+    """Extract clean URL from mobile share texts and resolve Douyin short links."""
+    if not raw_input:
+        return ""
+    m = re.search(r'(https?://[^\s]+)', str(raw_input).strip())
+    if not m:
+        return str(raw_input).strip()
+    url = m.group(1).rstrip('/?,.;:!)]}“’”"\'')
+    if "v.douyin.com" in url.lower():
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'}
+            )
+            class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            opener = urllib.request.build_opener(_NoRedirect)
+            try:
+                opener.open(req, timeout=5)
+            except urllib.error.HTTPError as e:
+                if e.code in (301, 302, 303, 307, 308):
+                    loc = e.headers.get('Location')
+                    if loc:
+                        url = loc
+        except Exception:
+            pass
+    if "douyin" in url.lower() or "iesdouyin" in url.lower():
+        vm = re.search(r'/(?:video|note|share/video)/(\d+)', url) or re.search(r'modal_id=(\d+)', url)
+        if vm:
+            return f"https://www.douyin.com/video/{vm.group(1)}"
+    return url
+
+
 def _derive_referer(url):
     try:
         parsed = urllib.parse.urlparse(url)
@@ -159,7 +200,7 @@ def find_bridge_port():
     return None
 
 
-def _cleanup_old_temp_files(max_age_sec=7200):
+def _cleanup_old_temp_files(max_age_sec=14400):
     if not CLOUD_MODE:
         return
     now = time.time()
@@ -177,7 +218,8 @@ def _cleanup_old_temp_files(max_age_sec=7200):
 
 
 def get_recent_downloaded_files(limit=12):
-    extensions = ("*.mp4", "*.mov", "*.mp3", "*.m4a", "*.mkv", "*.webm")
+    extensions = ("*.mp4", "*.mov", "*.mp3", "*.m4a", "*.flac", "*.wav", "*.mkv", "*.webm", "*.srt", "*.vtt", "*.ass")
+    sub_exts = (".srt", ".vtt", ".ass")
     found = []
     frag_re = re.compile(r"\.(f\d+|temp|part|ytdl)\.", re.I)
     search_dirs = [TEMP_DIR] if CLOUD_MODE else [TEMP_DIR, DESKTOP_DIR, "D:\\"]
@@ -189,9 +231,12 @@ def get_recent_downloaded_files(limit=12):
                 basename = os.path.basename(p)
                 if frag_re.search(basename) or basename.endswith((".part", ".ytdl", ".temp.mp4")):
                     continue
+                if "_burn." in basename or "_ioscompat." in basename:
+                    continue
                 try:
                     st = os.stat(p)
-                    if st.st_size < 10240:
+                    min_size = 50 if basename.lower().endswith(sub_exts) else 10240
+                    if st.st_size < min_size:
                         continue
                     found.append({
                         "name": basename,
@@ -210,58 +255,198 @@ def get_recent_downloaded_files(limit=12):
     return list(seen.values())[:limit]
 
 
-def _probe_codecs(filepath):
-    """Return (video_codec, audio_codec) lowercase strings via ffprobe."""
+def _probe_media_info(filepath):
+    """Return (video_codec, audio_codec, width, height, duration_sec) via ffprobe."""
     ffprobe_exe = _find_ffprobe_exe()
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    v_codec, a_codec = "", ""
+    v_codec, a_codec, width, height, duration = "", "", 0, 0, 0.0
     try:
         res = subprocess.run(
-            [ffprobe_exe, "-v", "error", "-show_entries", "stream=codec_type,codec_name",
+            [ffprobe_exe, "-v", "error",
+             "-show_entries", "format=duration:stream=codec_type,codec_name,width,height",
              "-of", "json", filepath],
-            capture_output=True, text=True, timeout=15, creationflags=creationflags
+            capture_output=True, text=True, timeout=20, creationflags=creationflags
         )
         if res.returncode == 0:
             info = json.loads(res.stdout)
+            try:
+                duration = float((info.get("format") or {}).get("duration") or 0)
+            except Exception:
+                duration = 0.0
             for s in info.get("streams", []):
                 if s.get("codec_type") == "video" and not v_codec:
                     v_codec = (s.get("codec_name") or "").lower()
+                    width = int(s.get("width") or 0)
+                    height = int(s.get("height") or 0)
                 elif s.get("codec_type") == "audio" and not a_codec:
                     a_codec = (s.get("codec_name") or "").lower()
     except Exception:
         pass
+    return v_codec, a_codec, width, height, duration
+
+
+def _probe_codecs(filepath):
+    v_codec, a_codec, _, _, _ = _probe_media_info(filepath)
     return v_codec, a_codec
 
 
-def _ensure_iphone_camera_roll_mp4(filepath, job=None):
-    """Ensure MP4 uses H.264/HEVC + AAC with faststart so iPhone 12 Camera Roll accepts it 100%."""
-    if not filepath.lower().endswith(".mp4"):
-        return filepath
+_HW_ENCODER_CACHE = None
 
-    v_codec, a_codec = _probe_codecs(filepath)
-    v_ok = v_codec in ("h264", "hevc")
-    a_ok = (a_codec == "") or (a_codec in ("aac", "alac", "mp3"))
 
-    if v_ok and a_ok:
-        return filepath
+def _detect_hw_encoder(ffmpeg_exe):
+    """Detect fastest available hardware H.264/HEVC encoder on this host."""
+    global _HW_ENCODER_CACHE
+    if _HW_ENCODER_CACHE is not None:
+        return _HW_ENCODER_CACHE
+    if CLOUD_MODE or sys.platform != "win32":
+        _HW_ENCODER_CACHE = "libx264"
+        return _HW_ENCODER_CACHE
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    candidates = [
+        ("h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20"]),
+        ("h264_amf", ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22"]),
+        ("h264_qsv", ["-c:v", "h264_qsv", "-global_quality", "20"]),
+    ]
+    for name, flags in candidates:
+        try:
+            r = subprocess.run(
+                [ffmpeg_exe, "-y", "-f", "lavfi", "-i", "testsrc=duration=0.2:size=640x360:rate=24",
+                 *flags, "-f", "null", "-"],
+                capture_output=True, text=True, timeout=8, creationflags=creationflags
+            )
+            if r.returncode == 0:
+                _HW_ENCODER_CACHE = name
+                return name
+        except Exception:
+            continue
+    _HW_ENCODER_CACHE = "libx264"
+    return _HW_ENCODER_CACHE
 
+
+def _get_vcodec_flags(ffmpeg_exe):
+    enc = _detect_hw_encoder(ffmpeg_exe)
+    if enc == "h264_nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20", "-pix_fmt", "yuv420p"]
+    if enc == "h264_amf":
+        return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-pix_fmt", "yuv420p"]
+    if enc == "h264_qsv":
+        return ["-c:v", "h264_qsv", "-global_quality", "20", "-pix_fmt", "yuv420p"]
+    preset = "ultrafast" if CLOUD_MODE else "fast"
+    flags = ["-threads", "1"] if CLOUD_MODE else []
+    flags.extend(["-c:v", "libx264", "-preset", preset, "-crf", "20", "-pix_fmt", "yuv420p"])
+    return flags
+
+
+def _run_ffmpeg_with_progress(cmd, cwd, duration_sec, job, label):
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    full_cmd = [cmd[0], "-loglevel", "error", "-progress", "pipe:1", "-nostats"] + cmd[1:]
+    proc = subprocess.Popen(
+        full_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", creationflags=creationflags
+    )
+    for line in proc.stdout:
+        line = line.strip()
+        if line.startswith("out_time_us=") and duration_sec > 0 and job:
+            try:
+                us = int(line.split("=", 1)[1])
+                pct = min(99, max(1, int((us / (duration_sec * 1_000_000.0)) * 100)))
+                job["status"] = "converting"
+                job["progress"] = f"{label} ({pct}%)"
+            except Exception:
+                pass
+    proc.wait(timeout=3600)
+    return proc.returncode
+
+
+def _get_ffmpeg_exe():
     ffdir = _find_ffmpeg_dir()
     ffmpeg_bin = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
-    ffmpeg_exe = shutil.which("ffmpeg") or (os.path.join(ffdir, ffmpeg_bin) if ffdir else ffmpeg_bin)
-    tmp_out = filepath[:-4] + "_ioscompat.mp4"
+    return shutil.which("ffmpeg") or (os.path.join(ffdir, ffmpeg_bin) if ffdir else ffmpeg_bin)
+
+
+def _burn_hardsub_into_mp4(filepath, sub_path, job_id, job=None):
+    """Burn subtitles permanently into MP4 video frames using GPU acceleration when available."""
+    if not (os.path.isfile(filepath) and sub_path and os.path.isfile(sub_path)):
+        return filepath
+    ffmpeg_exe = _get_ffmpeg_exe()
+    work_dir = os.path.dirname(filepath)
+    sub_ext = os.path.splitext(sub_path)[1].lower() or ".srt"
+    safe_sub = f"vu_{job_id}_burn{sub_ext}"
+    safe_sub_path = os.path.join(work_dir, safe_sub)
+    base_no_ext = os.path.splitext(filepath)[0]
+    tmp_out = base_no_ext + "_hardsub.mp4"
+    final_mp4 = base_no_ext + ".mp4"
+    _, a_codec, _, _, duration_sec = _probe_media_info(filepath)
+    try:
+        shutil.copyfile(sub_path, safe_sub_path)
+        if job:
+            job["status"] = "converting"
+            job["progress"] = "Đang chép cứng phụ đề vào video..."
+        vf = f"subtitles='{safe_sub}'" if sub_ext == ".ass" else f"subtitles='{safe_sub}':force_style='FontSize=18,Outline=2'"
+        v_flags = _get_vcodec_flags(ffmpeg_exe)
+        a_flags = ["-c:a", "copy"] if a_codec in ("aac", "alac", "mp3") else ["-c:a", "aac", "-b:a", "192k"]
+        cmd = [
+            ffmpeg_exe, "-y", "-i", os.path.basename(filepath),
+            "-map", "0:v:0", "-map", "0:a?",
+            "-vf", vf, *v_flags, *a_flags, "-movflags", "+faststart",
+            os.path.basename(tmp_out)
+        ]
+        rc = _run_ffmpeg_with_progress(cmd, work_dir, duration_sec, job, "Đang chép cứng phụ đề")
+        if rc == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 10000:
+            if os.path.isfile(filepath):
+                os.remove(filepath)
+            if os.path.isfile(final_mp4) and final_mp4 != tmp_out:
+                os.remove(final_mp4)
+            os.rename(tmp_out, final_mp4)
+            return final_mp4
+    except Exception:
+        if os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except Exception:
+                pass
+    finally:
+        if os.path.exists(safe_sub_path):
+            try:
+                os.remove(safe_sub_path)
+            except Exception:
+                pass
+    return filepath
+
+
+def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job=None):
+    """Ensure MP4/MKV/WEBM uses H.264/HEVC + AAC + faststart (and optional soft-sub) in one pass."""
+    v_codec, a_codec, _, _, duration_sec = _probe_media_info(filepath)
+    v_ok = v_codec in ("h264", "hevc")
+    a_ok = (a_codec == "") or (a_codec in ("aac", "alac", "mp3"))
+    is_mp4 = filepath.lower().endswith(".mp4")
+    has_sub = bool(embed_sub and sub_path and os.path.isfile(sub_path))
+
+    if is_mp4 and v_ok and a_ok and not has_sub:
+        return filepath
+
+    ffmpeg_exe = _get_ffmpeg_exe()
+    work_dir = os.path.dirname(filepath)
+    base_no_ext = os.path.splitext(filepath)[0]
+    tmp_out = base_no_ext + "_ioscompat.mp4"
+    final_mp4 = base_no_ext + ".mp4"
 
     if job:
         job["status"] = "converting"
-        job["progress"] = "Tối ưu H.264/AAC cho iPhone..."
+        job["progress"] = "Đang tối ưu chuẩn iPhone 12..."
 
-    cmd = [ffmpeg_exe, "-y", "-i", filepath]
+    cmd = [ffmpeg_exe, "-y", "-i", os.path.basename(filepath)]
+    if has_sub:
+        cmd.extend(["-i", os.path.basename(sub_path), "-map", "0:v:0", "-map", "0:a?", "-map", "1:0"])
+    else:
+        cmd.extend(["-map", "0:v:0", "-map", "0:a?"])
+
     if v_ok:
         cmd.extend(["-c:v", "copy"])
+        if v_codec == "hevc":
+            cmd.extend(["-tag:v", "hvc1"])
     else:
-        preset = "ultrafast" if CLOUD_MODE else "fast"
-        if CLOUD_MODE:
-            cmd.extend(["-threads", "1"])
-        cmd.extend(["-c:v", "libx264", "-preset", preset, "-crf", "20", "-pix_fmt", "yuv420p"])
+        cmd.extend(_get_vcodec_flags(ffmpeg_exe))
 
     if a_codec:
         if a_ok:
@@ -269,14 +454,21 @@ def _ensure_iphone_camera_roll_mp4(filepath, job=None):
         else:
             cmd.extend(["-c:a", "aac", "-b:a", "192k"])
 
-    cmd.extend(["-movflags", "+faststart", tmp_out])
+    if has_sub:
+        cmd.extend(["-c:s", "mov_text"])
 
-    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    cmd.extend(["-movflags", "+faststart", os.path.basename(tmp_out)])
+
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=600, creationflags=creationflags)
-        if res.returncode == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 10000:
-            os.remove(filepath)
-            os.rename(tmp_out, filepath)
+        label = "Đang đóng gói 4K MP4" if v_ok else "Đang chuyển mã GPU sang MP4"
+        rc = _run_ffmpeg_with_progress(cmd, work_dir, duration_sec, job, label)
+        if rc == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 10000:
+            if os.path.isfile(filepath):
+                os.remove(filepath)
+            if os.path.isfile(final_mp4) and final_mp4 != tmp_out:
+                os.remove(final_mp4)
+            os.rename(tmp_out, final_mp4)
+            return final_mp4
     except Exception:
         if os.path.exists(tmp_out):
             try:
@@ -286,12 +478,63 @@ def _ensure_iphone_camera_roll_mp4(filepath, job=None):
     return filepath
 
 
-def run_phone_download_worker(job_id, url, quality):
-    """Downloads & prepares iPhone Camera Roll compatible media file."""
+def _parse_ytdlp_progress(line, job):
+    pct = re.search(r'(\d+\.?\d*)%', line)
+    speed = re.search(r'(?:at|DL:)\s*([^\s\]]+)', line)
+    eta = re.search(r'ETA[:\s]+([^\s\]]+)', line)
+    if pct:
+        job["progress"] = f"{float(pct.group(1)):.0f}%"
+        if speed:
+            job["speed"] = speed.group(1)
+        if eta:
+            job["eta"] = eta.group(1)
+    elif "[Merger]" in line or "[ExtractAudio]" in line or "[EmbedSubtitle]" in line:
+        job["status"] = "converting"
+        job["progress"] = "Đang đóng gói chuẩn iPhone..."
+
+
+def _run_ytdlp_stream(cmd, job):
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=creationflags
+    )
+    last_err = ""
+    for line in proc.stdout:
+        line = line.strip()
+        if not line:
+            continue
+        if "ERROR" in line:
+            last_err = line
+        _parse_ytdlp_progress(line, job)
+    proc.wait()
+    return proc.returncode, last_err
+
+
+def run_phone_download_worker(job_id, url, quality, options=None):
+    """Downloads & prepares iPhone 12 media (4K/8K, Dual-Audio, Custom Subs, Lossless Audio)."""
     job = JOBS.get(job_id)
     if not job:
         return
 
+    options = options or {}
+    dual_audio = bool(options.get("dual_audio", False))
+    sub_mode = str(options.get("sub_mode", "none")).lower()
+    if quality == "sub":
+        sub_mode = "only"
+    sub_langs_raw = str(options.get("sub_langs", "vi,en")).strip()
+    sub_langs = re.sub(r'[^A-Za-z0-9,._*-]', '', sub_langs_raw) or "vi,en"
+    sub_format = str(options.get("sub_format", "srt")).lower()
+    if sub_format not in ("srt", "vtt", "ass"):
+        sub_format = "srt"
+    auto_subs = bool(options.get("auto_subs", True))
+
+    url = _clean_and_resolve_url(url)
     job["status"] = "downloading"
     job["progress"] = "0%"
 
@@ -302,139 +545,222 @@ def run_phone_download_worker(job_id, url, quality):
     ytdlp_exe = _find_ytdlp_exe()
     ffmpeg_dir = _find_ffmpeg_dir()
     deno_exe = _find_deno_exe()
+    aria2_exe = _find_aria2_exe()
 
-    cmd = [
-        ytdlp_exe,
+    base_flags = [
         "--newline",
         "--no-mtime",
         "--no-warnings",
         "--windows-filenames",
-        "--socket-timeout", "25",
+        "--buffer-size", "1024K",
+        "--concurrent-fragments", "16",
+        "--http-chunk-size", "10M",
+        "--socket-timeout", "30",
         "--retries", "10",
         "--fragment-retries", "10",
         "--retry-sleep", "fragment:3",
         "--retry-sleep", "http:3",
         "-o", out_template,
     ]
-
     if ffmpeg_dir:
-        cmd.extend(["--ffmpeg-location", ffmpeg_dir])
+        base_flags.extend(["--ffmpeg-location", ffmpeg_dir])
 
-    if quality == "mp3":
-        cmd.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0", "-f", "ba/b"])
-    elif quality == "audio":
-        cmd.extend(["-x", "--audio-format", "m4a", "--audio-quality", "0", "-f", "ba/b"])
-    else:
-        max_h = 720 if quality == "720" else (480 if quality == "480" else 1080)
-        # Prefer native H.264 (avc1) + AAC (mp4a) so iOS Photos & Safari play natively without AV1/Opus failure
-        fmt = (
-            f"bestvideo[vcodec^=avc1][height<={max_h}]+bestaudio[acodec^=mp4a]/"
-            f"bestvideo[vcodec^=avc1][height<={max_h}]+bestaudio/"
-            f"best[ext=mp4][vcodec^=avc1][height<={max_h}]/"
-            f"bestvideo[height<={max_h}]+bestaudio/best[height<={max_h}]/best"
-        )
-        cmd.extend([
-            "-f", fmt,
-            "-S", f"vcodec:h264,res:{max_h},acodec:m4a",
-            "--merge-output-format", "mp4",
-            "--postprocessor-args", "Merger+ffmpeg:-movflags +faststart"
-        ])
-
-    # Platform anti-bot / JS solver parity with Desktop engine
     if any(k in u_low for k in ("tiktok.com", "vm.tiktok", "vt.tiktok", "instagram.com", "instagr.am", "douyin.com", "iesdouyin.com", "v.douyin.com")):
-        cmd.extend(["--impersonate", "chrome"])
+        base_flags.extend(["--impersonate", "chrome"])
     if "douyin.com" in u_low or "iesdouyin.com" in u_low:
-        cmd.extend(["--referer", "https://www.douyin.com/"])
+        base_flags.extend(["--referer", "https://www.douyin.com/"])
 
-    if "youtube.com" in u_low or "youtu.be" in u_low:
-        cmd.extend(["--extractor-args", "youtube:player_client=default,android_vr"])
+    is_yt = ("youtube.com" in u_low or "youtu.be" in u_low)
+    if is_yt:
+        base_flags.extend(["--extractor-args", "youtube:player_client=default,android_vr"])
         cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
         if os.path.isfile(cookies_file):
-            cmd.extend(["--cookies", cookies_file])
+            base_flags.extend(["--cookies", cookies_file])
         if deno_exe:
-            cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
+            base_flags.extend(["--js-runtimes", f"deno:{deno_exe}"])
 
-    if ".m3u8" in u_low or ".mpd" in u_low or "/hls/" in u_low:
-        cmd.extend(["--concurrent-fragments", "16", "--http-chunk-size", "10M", "--throttled-rate", "100K"])
+    is_hls = (".m3u8" in u_low or ".mpd" in u_low or "/hls/" in u_low)
+    if is_hls:
+        base_flags.extend(["--throttled-rate", "100K"])
         ref = _derive_referer(url)
         if ref:
-            cmd.extend(["--referer", ref, "--add-header", f"Origin: {ref.rstrip('/')}"])
+            base_flags.extend(["--referer", ref, "--add-header", f"Origin: {ref.rstrip('/')}"])
 
-    cmd.append(url)
+    sub_exts = (".srt", ".vtt", ".ass")
+    audio_qualities = ("mp3", "audio", "m4a", "flac", "wav")
 
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-        )
+        # ---------- MODE A: STANDALONE SUBTITLE (.srt/.vtt/.ass) ----------
+        if sub_mode == "only":
+            job["progress"] = "Đang tìm phụ đề gốc..."
+            cmd_s1 = [
+                ytdlp_exe, "--skip-download", "--write-subs",
+                "--sub-langs", sub_langs, "--convert-subs", sub_format
+            ] + base_flags + [url]
+            _rc, last_err = _run_ytdlp_stream(cmd_s1, job)
 
-        last_err = ""
-        for line in proc.stdout:
-            line = line.strip()
-            if not line:
-                continue
-            if "ERROR" in line:
-                last_err = line
-            pct = re.search(r'(\d+\.?\d*)%', line)
-            speed = re.search(r'at\s+(\S+)', line)
-            eta = re.search(r'ETA\s+(\S+)', line)
-            if pct:
-                job["progress"] = f"{float(pct.group(1)):.0f}%"
-                if speed:
-                    job["speed"] = speed.group(1)
-                if eta:
-                    job["eta"] = eta.group(1)
-            elif "[Merger]" in line or "[ExtractAudio]" in line:
-                job["status"] = "converting"
-                job["progress"] = "Đang đóng gói MP4 chuẩn iPhone..."
+            sub_files = [
+                f for f in glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+                if f.lower().endswith(sub_exts)
+            ]
+            if not sub_files and auto_subs:
+                job["progress"] = "Đang lấy phụ đề tự động..."
+                auto_lang = sub_langs if sub_langs != "all" else ".*-orig"
+                cmd_s2 = [
+                    ytdlp_exe, "--skip-download", "--write-auto-subs",
+                    "--sub-langs", auto_lang, "--convert-subs", sub_format
+                ] + base_flags + [url]
+                _rc2, err2 = _run_ytdlp_stream(cmd_s2, job)
+                if err2:
+                    last_err = err2
+                sub_files = [
+                    f for f in glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+                    if f.lower().endswith(sub_exts)
+                ]
+                if not sub_files and auto_lang != ".*-orig":
+                    cmd_s3 = [
+                        ytdlp_exe, "--skip-download", "--write-auto-subs",
+                        "--sub-langs", ".*-orig", "--convert-subs", sub_format
+                    ] + base_flags + [url]
+                    _run_ytdlp_stream(cmd_s3, job)
+                    sub_files = [
+                        f for f in glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+                        if f.lower().endswith(sub_exts)
+                    ]
 
-        proc.wait()
+            if sub_files:
+                sub_files.sort(key=lambda p: (".vi." not in p.lower(), os.path.getmtime(p)))
+                target = sub_files[0]
+                clean_name = os.path.basename(target).replace(prefix, "").replace("：", " - ").replace("｜", "-")
+                final_path = os.path.join(TEMP_DIR, clean_name)
+                if target != final_path:
+                    if os.path.exists(final_path):
+                        os.remove(final_path)
+                    os.rename(target, final_path)
+                job["status"] = "done"
+                job["progress"] = "100%"
+                job["is_subtitle"] = True
+                job["filename"] = clean_name
+                job["file_size"] = os.path.getsize(final_path)
+                job["file_url"] = f"/api/get_temp_file/{urllib.parse.quote(clean_name)}"
+                job["view_url"] = f"/api/view_video/{urllib.parse.quote(clean_name)}"
+            else:
+                job["status"] = "error"
+                job["error"] = last_err or "Video này không có phụ đề khả dụng."
+            return
 
-        matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
-        finished_files = [
-            f for f in matches
+        # ---------- MODE B: AUDIO / VIDEO ----------
+        cmd = [ytdlp_exe]
+        if aria2_exe and not is_hls:
+            cmd.extend(["--downloader", aria2_exe, "--downloader-args", "aria2c:-x 16 -s 16 -k 1M"])
+
+        if quality in audio_qualities:
+            audio_fmt = "m4a" if quality == "audio" else quality
+            cmd.extend([
+                "-x", "--audio-format", audio_fmt, "--audio-quality", "0",
+                "-f", "ba/b", "--embed-thumbnail", "--add-metadata"
+            ])
+        else:
+            height_map = {"2160": 2160, "1440": 1440, "1080": 1080, "720": 720, "480": 480}
+            max_h = height_map.get(quality)  # None for "max" / "best" -> uncapped 4K/8K!
+            v = f"bv*[height<={max_h}]" if max_h else "bv*"
+            b = f"b*[height<={max_h}]/best[height<={max_h}]" if max_h else "b/best"
+
+            if is_yt and dual_audio:
+                fmt = (
+                    f"{v}+ba[language^=vi]+ba[format_note*=original][language!^=vi]/"
+                    f"{v}+ba[language^=vi]+ba[language^=en]/"
+                    f"{v}+ba[language^=vi]+ba[language!^=vi]/"
+                    f"{v}+ba/{b}"
+                )
+                cmd.append("--audio-multistreams")
+            else:
+                fmt = f"{v}+ba/{b}"
+
+            if CLOUD_MODE and not max_h:
+                sort_spec = "vcodec:h265,vcodec:h264,res,acodec:m4a"
+            elif max_h:
+                sort_spec = f"res:{max_h},vcodec:h265,vcodec:h264,vcodec:av01,acodec:m4a"
+            else:
+                sort_spec = "res,vcodec:h265,vcodec:h264,vcodec:av01,acodec:m4a"
+            cmd.extend([
+                "-f", fmt,
+                "-S", sort_spec,
+                "--merge-output-format", "mp4/mkv",
+            ])
+
+            if sub_mode in ("embed", "hardsub"):
+                # Human-uploaded subs never trigger 429; auto-subs are fetched safely in Step 2 below
+                cmd.extend(["--write-subs", "--sub-langs", sub_langs, "--convert-subs", sub_format])
+
+        cmd.extend(base_flags)
+        cmd.append(url)
+
+        _rc, last_err = _run_ytdlp_stream(cmd, job)
+
+        all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+        finished_media = [
+            f for f in all_matches
             if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
+            and not f.lower().endswith(sub_exts)
         ]
 
-        if not finished_files and ("youtube.com" in u_low or "youtu.be" in u_low):
+        if not finished_media and is_yt:
             fallback_cmd = list(cmd[:-1])
             for idx, tok in enumerate(fallback_cmd):
                 if tok.startswith("youtube:player_client="):
                     fallback_cmd[idx] = "youtube:player_client=android_vr"
             fallback_cmd.extend(["--impersonate", "chrome", url])
-            proc2 = subprocess.Popen(
-                fallback_cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-            )
-            for line in proc2.stdout:
-                line = line.strip()
-                if "ERROR" in line:
-                    last_err = line
-            proc2.wait()
-            matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
-            finished_files = [
-                f for f in matches
+            _rc2, err2 = _run_ytdlp_stream(fallback_cmd, job)
+            if err2:
+                last_err = err2
+            all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+            finished_media = [
+                f for f in all_matches
                 if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
+                and not f.lower().endswith(sub_exts)
             ]
 
-        if finished_files:
-            target = finished_files[0]
-            if quality not in ("mp3", "audio"):
-                target = _ensure_iphone_camera_roll_mp4(target, job=job)
+        sub_files = [
+            f for f in glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+            if f.lower().endswith(sub_exts)
+        ]
 
-            clean_name = os.path.basename(target).replace(prefix, "")
-            # Replace fullwidth colon or special chars so iOS WebShare handles filename cleanly
-            clean_name = clean_name.replace("：", " - ").replace("｜", "-")
+        # Step 2 (Safe auto-sub fetch): never let YouTube auto-sub 429 fail the video download
+        if finished_media and sub_mode in ("embed", "hardsub") and not sub_files and auto_subs:
+            try:
+                cmd_auto = [
+                    ytdlp_exe, "--skip-download", "--ignore-errors",
+                    "--write-auto-subs", "--sub-langs", ".*-orig",
+                    "--convert-subs", sub_format
+                ] + base_flags + [url]
+                _run_ytdlp_stream(cmd_auto, job)
+                sub_files = [
+                    f for f in glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+                    if f.lower().endswith(sub_exts)
+                ]
+            except Exception:
+                pass
+
+        if finished_media:
+            target = finished_media[0]
+            best_sub = None
+            if sub_files:
+                sub_files.sort(key=lambda p: (".vi." not in p.lower(), os.path.getmtime(p)))
+                best_sub = sub_files[0]
+
+            if quality not in audio_qualities:
+                if sub_mode == "hardsub" and best_sub:
+                    target = _burn_hardsub_into_mp4(target, best_sub, job_id, job=job)
+                else:
+                    target = _ensure_iphone_camera_roll_mp4(
+                        target,
+                        sub_path=best_sub,
+                        embed_sub=(sub_mode == "embed"),
+                        job=job
+                    )
+
+            clean_name = os.path.basename(target).replace(prefix, "").replace("：", " - ").replace("｜", "-")
             final_path = os.path.join(TEMP_DIR, clean_name)
             try:
                 if target != final_path:
@@ -446,15 +772,42 @@ def run_phone_download_worker(job_id, url, quality):
                 fname = os.path.basename(target)
 
             actual_path = final_path if os.path.isfile(final_path) else target
+            v_c, a_c, w_px, h_px, _dur = _probe_media_info(actual_path)
+
+            if sub_files and sub_mode in ("embed", "hardsub"):
+                sub_files.sort(key=lambda p: (".vi." not in p.lower(), os.path.getmtime(p)))
+                sub_src = sub_files[0]
+                sub_clean = os.path.basename(sub_src).replace(prefix, "").replace("：", " - ").replace("｜", "-")
+                sub_final = os.path.join(TEMP_DIR, sub_clean)
+                try:
+                    if sub_src != sub_final:
+                        if os.path.exists(sub_final):
+                            os.remove(sub_final)
+                        os.rename(sub_src, sub_final)
+                    job["sub_filename"] = sub_clean
+                    job["sub_file_url"] = f"/api/get_temp_file/{urllib.parse.quote(sub_clean)}"
+                except Exception:
+                    pass
+
             job["status"] = "done"
             job["progress"] = "100%"
             job["filename"] = fname
             job["file_size"] = os.path.getsize(actual_path) if os.path.isfile(actual_path) else 0
+            job["video_resolution"] = f"{h_px}p" if h_px else ""
+            job["video_codec"] = v_c
+            job["audio_codec"] = a_c
             job["file_url"] = f"/api/get_temp_file/{urllib.parse.quote(fname)}"
             job["view_url"] = f"/api/view_video/{urllib.parse.quote(fname)}"
         else:
+            err_msg = last_err or "Không tải được video từ liên kết này"
+            if CLOUD_MODE and is_yt and (
+                "player response" in err_msg.lower()
+                or "not a bot" in err_msg.lower()
+                or "reloaded" in err_msg.lower()
+            ):
+                err_msg = "YouTube đang chặn IP Cloud Render — hãy dùng TikTok/FB/IG/MP4 trên Cloud, hoặc bật PC Turbo / nạp YouTube Cookies trong Cài đặt!"
             job["status"] = "error"
-            job["error"] = last_err or "Không tải được video từ liên kết này"
+            job["error"] = err_msg
 
     except Exception as e:
         job["status"] = "error"
@@ -533,11 +886,15 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 if not send_body:
                     return
                 try:
+                    self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except Exception:
+                    pass
+                try:
                     with open(target, "rb") as f:
                         f.seek(start)
                         remaining = length
                         while remaining > 0:
-                            buf = f.read(min(65536, remaining))
+                            buf = f.read(min(524288, remaining))
                             if not buf or not self._safe_write(buf):
                                 break
                             remaining -= len(buf)
@@ -556,8 +913,12 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
         if not send_body:
             return
         try:
+            self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
+        try:
             with open(target, "rb") as f:
-                while chunk := f.read(65536):
+                while chunk := f.read(524288):
                     if not self._safe_write(chunk):
                         break
         except Exception:
@@ -595,18 +956,31 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/ping":
             port = find_bridge_port() if not CLOUD_MODE else None
+            cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
             payload = {
                 "status": "ok" if (port or CLOUD_MODE) else "pc_only",
                 "app": "VU DOWNLOADER FINAL",
-                "version": "3.2.0",
-                "edition": "Cloud 24/7 Standalone" if CLOUD_MODE else "iPhone 12 Liquid Glass",
+                "version": "4.0.0",
+                "edition": "Cloud 24/7 Standalone" if CLOUD_MODE else "PC Turbo + iPhone 12 Liquid Glass",
                 "cloud_mode": CLOUD_MODE,
                 "bridge_connected": bool(port),
                 "bridge_port": port,
+                "aria2_enabled": bool(_find_aria2_exe()),
+                "cookies_set": os.path.isfile(cookies_file) and os.path.getsize(cookies_file) > 20,
                 "local_ip": get_local_ip(),
                 "mdns_host": get_mdns_host()
             }
             body = json.dumps(payload).encode("utf-8")
+            self._cors(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self._safe_write(body)
+            return
+
+        if path == "/api/cookies_status":
+            cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
+            has_ck = os.path.isfile(cookies_file) and os.path.getsize(cookies_file) > 20
+            body = json.dumps({"cookies_set": has_ck}).encode("utf-8")
             self._cors(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -790,10 +1164,47 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
         except Exception:
             data = {}
 
+        if self.path == "/api/set_cookies":
+            ck = (data.get("cookies") or "").strip()
+            cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
+            if not ck:
+                resp = json.dumps({"status": "error", "message": "Nội dung cookies trống"}).encode("utf-8")
+                self._cors(400)
+            else:
+                with open(cookies_file, "w", encoding="utf-8") as f:
+                    f.write(ck + "\n")
+                resp = json.dumps({"status": "success", "cookies_set": True}).encode("utf-8")
+                self._cors(200)
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self._safe_write(resp)
+            return
+
+        if self.path == "/api/clear_cookies":
+            cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
+            if os.path.isfile(cookies_file):
+                try:
+                    os.remove(cookies_file)
+                except Exception:
+                    pass
+            resp = json.dumps({"status": "success", "cookies_set": False}).encode("utf-8")
+            self._cors(200)
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self._safe_write(resp)
+            return
+
         if self.path == "/api/prepare_phone_download":
             _cleanup_old_temp_files()
-            url = data.get("url", "").strip()
-            quality = data.get("quality", "best")
+            url = _clean_and_resolve_url(data.get("url", "").strip())
+            quality = str(data.get("quality", "max")).lower()
+            options = {
+                "dual_audio": bool(data.get("dual_audio", False)),
+                "sub_mode": str(data.get("sub_mode", "none")).lower(),
+                "sub_langs": str(data.get("sub_langs", "vi,en")),
+                "sub_format": str(data.get("sub_format", "srt")).lower(),
+                "auto_subs": bool(data.get("auto_subs", True)),
+            }
             if not url:
                 resp = json.dumps({"status": "error", "message": "Thiếu liên kết video"}).encode("utf-8")
                 self._cors(400)
@@ -807,11 +1218,12 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 "id": job_id,
                 "url": url,
                 "quality": quality,
+                "options": options,
                 "status": "queued",
                 "progress": "0%",
                 "created_at": time.time()
             }
-            t = threading.Thread(target=run_phone_download_worker, args=(job_id, url, quality), daemon=True)
+            t = threading.Thread(target=run_phone_download_worker, args=(job_id, url, quality, options), daemon=True)
             t.start()
 
             resp = json.dumps({"status": "success", "job_id": job_id}).encode("utf-8")
@@ -822,7 +1234,7 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/info":
-            url = data.get("url", "").strip()
+            url = _clean_and_resolve_url(data.get("url", "").strip())
             if not url:
                 resp = json.dumps({"status": "error", "message": "Thiếu URL"}).encode("utf-8")
                 self._cors(400)
@@ -840,6 +1252,9 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                     cmd.extend(["--impersonate", "chrome"])
                 if "youtube.com" in u_low or "youtu.be" in u_low:
                     cmd.extend(["--extractor-args", "youtube:player_client=android_vr,default"])
+                    cookies_file = os.path.join(TEMP_DIR, "yt_cookies.txt")
+                    if os.path.isfile(cookies_file):
+                        cmd.extend(["--cookies", cookies_file])
                     if deno_exe:
                         cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
                 cmd.append(url)
@@ -851,13 +1266,35 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 )
                 if res.returncode == 0 and res.stdout.strip():
                     info = json.loads(res.stdout.splitlines()[0])
+                    heights = sorted({
+                        int(f.get("height") or 0)
+                        for f in (info.get("formats") or [])
+                        if f.get("height") and f.get("vcodec") != "none"
+                    }, reverse=True)
+                    sub_langs = sorted(list({
+                        *list((info.get("subtitles") or {}).keys()),
+                    }))[:16]
+                    auto_langs = sorted(list({
+                        k for k in (info.get("automatic_captions") or {}).keys()
+                        if k in ("vi", "en", "zh-Hans", "zh-Hant", "ja", "ko", "fr", "es") or k.endswith("-orig")
+                    }))[:10]
+                    audio_langs = sorted({
+                        str(f.get("language") or "")
+                        for f in (info.get("formats") or [])
+                        if f.get("acodec") and f.get("acodec") != "none" and f.get("language")
+                    })
                     resp = json.dumps({
                         "status": "success",
                         "title": info.get("title", ""),
                         "thumbnail": info.get("thumbnail", ""),
                         "duration": info.get("duration_string", ""),
                         "uploader": info.get("uploader", ""),
-                        "view_count": info.get("view_count", 0)
+                        "view_count": info.get("view_count", 0),
+                        "max_height": heights[0] if heights else 0,
+                        "available_heights": heights[:8],
+                        "sub_langs": sub_langs,
+                        "auto_sub_langs": auto_langs,
+                        "audio_langs": audio_langs
                     }).encode("utf-8")
                 else:
                     resp = json.dumps({"status": "error", "message": "Không trích xuất được thông tin"}).encode("utf-8")
