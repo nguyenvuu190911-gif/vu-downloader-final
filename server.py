@@ -314,7 +314,7 @@ def _probe_media_info(filepath):
     try:
         res = subprocess.run(
             [ffprobe_exe, "-v", "error",
-             "-show_entries", "format=duration:stream=codec_type,codec_name,width,height",
+             "-show_entries", "format=duration:stream=codec_type,codec_name,codec_tag_string,width,height",
              "-of", "json", filepath],
             capture_output=True, text=True, timeout=20, creationflags=creationflags
         )
@@ -327,6 +327,9 @@ def _probe_media_info(filepath):
             for s in info.get("streams", []):
                 if s.get("codec_type") == "video" and not v_codec:
                     v_codec = (s.get("codec_name") or "").lower()
+                    v_tag = (s.get("codec_tag_string") or "").lower()
+                    if v_codec == "hevc" and v_tag and v_tag != "hvc1":
+                        v_codec = "hevc_retag"
                     width = int(s.get("width") or 0)
                     height = int(s.get("height") or 0)
                 elif s.get("codec_type") == "audio" and not a_codec:
@@ -384,7 +387,7 @@ def _get_vcodec_flags(ffmpeg_exe):
         return ["-c:v", "h264_qsv", "-global_quality", "20", "-pix_fmt", "yuv420p"]
     preset = "ultrafast" if CLOUD_MODE else "fast"
     flags = ["-threads", "1"] if CLOUD_MODE else []
-    flags.extend(["-c:v", "libx264", "-preset", preset, "-crf", "20", "-pix_fmt", "yuv420p"])
+    flags.extend(["-c:v", "libx264", "-preset", preset, "-crf", "18", "-pix_fmt", "yuv420p"])
     return flags
 
 
@@ -466,9 +469,10 @@ def _burn_hardsub_into_mp4(filepath, sub_path, job_id, job=None):
 
 
 def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job=None):
-    """Ensure MP4/MKV/WEBM uses H.264/HEVC + AAC + faststart (and optional soft-sub) in one pass."""
+    """Ensure MP4/MKV/WEBM uses H.264/HEVC (hvc1) + AAC + faststart (and optional soft-sub) in one pass."""
     v_codec, a_codec, _, _, duration_sec = _probe_media_info(filepath)
     v_ok = v_codec in ("h264", "hevc")
+    v_copy = v_codec in ("h264", "hevc", "hevc_retag")
     a_ok = (a_codec == "") or (a_codec in ("aac", "alac", "mp3"))
     is_mp4 = filepath.lower().endswith(".mp4")
     has_sub = bool(embed_sub and sub_path and os.path.isfile(sub_path))
@@ -492,9 +496,9 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
     else:
         cmd.extend(["-map", "0:v:0", "-map", "0:a?"])
 
-    if v_ok:
+    if v_copy:
         cmd.extend(["-c:v", "copy"])
-        if v_codec == "hevc":
+        if v_codec in ("hevc", "hevc_retag"):
             cmd.extend(["-tag:v", "hvc1"])
     else:
         cmd.extend(_get_vcodec_flags(ffmpeg_exe))
@@ -503,7 +507,7 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
         if a_ok:
             cmd.extend(["-c:a", "copy"])
         else:
-            cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+            cmd.extend(["-c:a", "aac", "-b:a", "256k"])
 
     if has_sub:
         cmd.extend(["-c:s", "mov_text"])
@@ -511,7 +515,7 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
     cmd.extend(["-movflags", "+faststart", os.path.basename(tmp_out)])
 
     try:
-        label = "Đang đóng gói 4K MP4" if v_ok else "Đang chuyển mã GPU sang MP4"
+        label = "Đang đóng gói 4K MP4" if v_copy else "Đang chuyển mã sang MP4"
         rc = _run_ffmpeg_with_progress(cmd, work_dir, duration_sec, job, label)
         if rc == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 10000:
             if os.path.isfile(filepath):
@@ -616,17 +620,25 @@ def run_phone_download_worker(job_id, url, quality, options=None):
     if ffmpeg_dir:
         base_flags.extend(["--ffmpeg-location", ffmpeg_dir])
 
-    if any(k in u_low for k in ("tiktok.com", "vm.tiktok", "vt.tiktok", "instagram.com", "instagr.am", "douyin.com", "iesdouyin.com", "v.douyin.com")):
+    social_hosts = (
+        "tiktok.com", "vm.tiktok", "vt.tiktok",
+        "instagram.com", "instagr.am",
+        "facebook.com", "fb.watch", "fb.com",
+        "douyin.com", "iesdouyin.com", "v.douyin.com",
+        "threads.net", "threads.com", "x.com", "twitter.com", "bilibili.com",
+    )
+    if any(k in u_low for k in social_hosts):
         base_flags.extend(["--impersonate", "chrome"])
     if "douyin.com" in u_low or "iesdouyin.com" in u_low:
         base_flags.extend(["--referer", "https://www.douyin.com/"])
 
+    cookies_file = _get_valid_cookies_file()
+    if cookies_file:
+        base_flags.extend(["--cookies", cookies_file])
+
     is_yt = ("youtube.com" in u_low or "youtu.be" in u_low)
     if is_yt:
         base_flags.extend(["--extractor-args", "youtube:player_client=default,android_vr"])
-        cookies_file = _get_valid_cookies_file()
-        if cookies_file:
-            base_flags.extend(["--cookies", cookies_file])
         if deno_exe:
             base_flags.extend(["--js-runtimes", f"deno:{deno_exe}"])
 
@@ -715,26 +727,23 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         else:
             height_map = {"2160": 2160, "1440": 1440, "1080": 1080, "720": 720, "480": 480}
             max_h = height_map.get(quality)  # None for "max" / "best" -> uncapped 4K/8K!
-            v = f"bv*[height<={max_h}]" if max_h else "bv*"
-            b = f"b*[height<={max_h}]/best[height<={max_h}]" if max_h else "b/best"
+            v = "bv*[format_note!*UNPLAYABLE]"
+            b = "b[format_note!*UNPLAYABLE]/b*/best"
 
             if is_yt and dual_audio:
                 fmt = (
                     f"{v}+ba[language^=vi]+ba[format_note*=original][language!^=vi]/"
                     f"{v}+ba[language^=vi]+ba[language^=en]/"
                     f"{v}+ba[language^=vi]+ba[language!^=vi]/"
-                    f"{v}+ba/{b}"
+                    f"{v}+ba/bv*+ba/{b}"
                 )
                 cmd.append("--audio-multistreams")
             else:
-                fmt = f"{v}+ba/{b}"
+                fmt = f"{v}+ba/bv*+ba/{b}"
 
-            if CLOUD_MODE and not max_h:
-                sort_spec = "vcodec:h265,vcodec:h264,res,acodec:m4a"
-            elif max_h:
-                sort_spec = f"res:{max_h},vcodec:h265,vcodec:h264,vcodec:av01,acodec:m4a"
-            else:
-                sort_spec = "res,vcodec:h265,vcodec:h264,vcodec:av01,acodec:m4a"
+            # Rank strictly by true resolution (min(w,h)), FPS, HDR, bitrate & size FIRST so VP9/AV1 2K/4K/1080p NEVER loses to 720p H.264!
+            res_key = f"res:{max_h}" if max_h else "res"
+            sort_spec = f"{res_key},fps,hdr:12,br,size,vcodec,acodec"
             cmd.extend([
                 "-f", fmt,
                 "-S", sort_spec,
@@ -856,6 +865,8 @@ def run_phone_download_worker(job_id, url, quality, options=None):
 
             actual_path = final_path if os.path.isfile(final_path) else target
             v_c, a_c, w_px, h_px, _dur = _probe_media_info(actual_path)
+            if v_c == "hevc_retag":
+                v_c = "hevc"
 
             if sub_files and sub_mode in ("embed", "hardsub"):
                 sub_files.sort(key=lambda p: (".vi." not in p.lower(), os.path.getmtime(p)))
@@ -876,7 +887,9 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             job["progress"] = "100%"
             job["filename"] = fname
             job["file_size"] = os.path.getsize(actual_path) if os.path.isfile(actual_path) else 0
-            job["video_resolution"] = f"{h_px}p" if h_px else ""
+            job["video_width"] = w_px
+            job["video_height"] = h_px
+            job["video_resolution"] = f"{w_px}×{h_px}" if (w_px and h_px) else (f"{h_px}p" if h_px else "")
             job["video_codec"] = v_c
             job["audio_codec"] = a_c
             job["file_url"] = f"/api/get_temp_file/{urllib.parse.quote(fname)}"
@@ -1332,13 +1345,22 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 deno_exe = _find_deno_exe()
                 u_low = url.lower()
                 cmd = [ytdlp_exe, "--dump-json", "-s", "--no-warnings"]
-                if any(k in u_low for k in ("tiktok.com", "instagram.com", "douyin.com", "iesdouyin.com")):
+                social_hosts = (
+                    "tiktok.com", "vm.tiktok", "vt.tiktok",
+                    "instagram.com", "instagr.am",
+                    "facebook.com", "fb.watch", "fb.com",
+                    "douyin.com", "iesdouyin.com", "v.douyin.com",
+                    "threads.net", "threads.com", "x.com", "twitter.com",
+                )
+                if any(k in u_low for k in social_hosts):
                     cmd.extend(["--impersonate", "chrome"])
+                if "douyin.com" in u_low or "iesdouyin.com" in u_low:
+                    cmd.extend(["--referer", "https://www.douyin.com/"])
+                cookies_file = _get_valid_cookies_file()
+                if cookies_file:
+                    cmd.extend(["--cookies", cookies_file])
                 if "youtube.com" in u_low or "youtu.be" in u_low:
                     cmd.extend(["--extractor-args", "youtube:player_client=android_vr,default"])
-                    cookies_file = _get_valid_cookies_file()
-                    if cookies_file:
-                        cmd.extend(["--cookies", cookies_file])
                     if deno_exe:
                         cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
                 cmd.append(url)

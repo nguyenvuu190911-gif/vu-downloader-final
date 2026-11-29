@@ -54,6 +54,10 @@ def run_cli():
         "--concurrent-fragments", "16", "--http-chunk-size", "10M",
         "--retries", "8", "-o", out_tmpl
     ]
+    if any(k in u_low for k in ("tiktok.com", "instagram.com", "facebook.com", "fb.watch", "douyin.com", "iesdouyin.com")):
+        base.extend(["--impersonate", "chrome"])
+    if "douyin.com" in u_low or "iesdouyin.com" in u_low:
+        base.extend(["--referer", "https://www.douyin.com/"])
     if "youtube.com" in u_low or "youtu.be" in u_low:
         base.extend(["--extractor-args", "youtube:player_client=android,ios"])
 
@@ -71,12 +75,12 @@ def run_cli():
         ]
     else:
         cap = "1080" if choice == "2" else ("720" if choice == "3" else "")
-        v = f"bv*[height<={cap}]" if cap else "bv*"
-        b = f"b*[height<={cap}]/best[height<={cap}]" if cap else "b/best"
-        sort_s = f"vcodec:h265,vcodec:h264,res:{cap},acodec:m4a" if cap else "vcodec:h265,vcodec:h264,res,acodec:m4a"
+        res_key = f"res:{cap}" if cap else "res"
+        sort_s = f"{res_key},fps,hdr:12,br,size,vcodec,acodec"
         cmd = base + [
-            "-f", f"{v}+ba/{b}", "-S", sort_s,
-            "--merge-output-format", "mp4",
+            "-f", "bv*[format_note!*UNPLAYABLE]+ba/bv*+ba/b/best",
+            "-S", sort_s,
+            "--merge-output-format", "mp4/mkv",
             "--write-subs", "--sub-langs", "vi,en", "--convert-subs", "srt",
             url
         ]
