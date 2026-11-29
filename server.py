@@ -727,19 +727,19 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         else:
             height_map = {"2160": 2160, "1440": 1440, "1080": 1080, "720": 720, "480": 480}
             max_h = height_map.get(quality)  # None for "max" / "best" -> uncapped 4K/8K!
-            v = "bv*[format_note!*UNPLAYABLE]"
-            b = "b[format_note!*UNPLAYABLE]/b*/best"
+            v = "bv*"
+            b = "b/best"
 
             if is_yt and dual_audio:
                 fmt = (
                     f"{v}+ba[language^=vi]+ba[format_note*=original][language!^=vi]/"
                     f"{v}+ba[language^=vi]+ba[language^=en]/"
                     f"{v}+ba[language^=vi]+ba[language!^=vi]/"
-                    f"{v}+ba/bv*+ba/{b}"
+                    f"{v}+ba/{b}"
                 )
                 cmd.append("--audio-multistreams")
             else:
-                fmt = f"{v}+ba/bv*+ba/{b}"
+                fmt = f"{v}+ba/{b}"
 
             # Rank strictly by true resolution (min(w,h)), FPS, HDR, bitrate & size FIRST so VP9/AV1 2K/4K/1080p NEVER loses to 720p H.264!
             res_key = f"res:{max_h}" if max_h else "res"

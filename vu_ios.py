@@ -78,7 +78,7 @@ def run_cli():
         res_key = f"res:{cap}" if cap else "res"
         sort_s = f"{res_key},fps,hdr:12,br,size,vcodec,acodec"
         cmd = base + [
-            "-f", "bv*[format_note!*UNPLAYABLE]+ba/bv*+ba/b/best",
+            "-f", "bv*+ba/b/best",
             "-S", sort_s,
             "--merge-output-format", "mp4/mkv",
             "--write-subs", "--sub-langs", "vi,en", "--convert-subs", "srt",
