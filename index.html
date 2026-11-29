@@ -1635,6 +1635,9 @@ async function checkServerStatus(probePc = false) {
     if (usePcTurbo && pcTurboReachable) {
       txt.textContent = "PC Turbo OK";
       $("#brandSub").textContent = "⚡ Chạy qua PC Wi-Fi 16 Luồng (YouTube 4K OK)";
+    } else if (data.ios_on_device) {
+      txt.textContent = "iPhone 4G/Wi-Fi OK";
+      $("#brandSub").textContent = "📱 Chạy bằng chính mạng iPhone (Lưu thẳng Tệp/VuDownloads)";
     } else if (data.cloud_mode) {
       txt.textContent = pcTurboReachable ? "Cloud + PC OK" : "Cloud 24/7 OK";
       $("#brandSub").textContent = pcTurboReachable

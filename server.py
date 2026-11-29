@@ -30,6 +30,9 @@ import urllib.error
 
 # === Config ===
 IS_WINDOWS = (sys.platform == "win32")
+IS_IOS_ON_DEVICE = (os.environ.get("VU_IOS_ON_DEVICE") == "1") or (
+    not IS_WINDOWS and ("a-shell" in os.path.expanduser("~").lower() or os.path.isdir(os.path.expanduser("~/Documents/VuDownloads")))
+)
 CLOUD_MODE = (not IS_WINDOWS) or bool(os.environ.get("PORT")) or bool(os.environ.get("SPACE_ID"))
 PWA_PORT = int(os.environ.get("PORT", 7788))
 PWA_HTTPS_PORT = 7789
@@ -40,6 +43,8 @@ SSD_TEMP = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"
 
 
 def _select_temp_dir():
+    if IS_IOS_ON_DEVICE:
+        return os.path.expanduser("~/Documents/VuDownloads")
     if CLOUD_MODE or not IS_WINDOWS:
         return os.path.join(PWA_DIR, "temp")
     try:
@@ -52,7 +57,11 @@ def _select_temp_dir():
 
 
 TEMP_DIR = _select_temp_dir()
-COOKIES_DIR = PERSISTENT_TEMP if (IS_WINDOWS and os.path.isdir(r"D:\kenthoinach\iphone_pwa")) else TEMP_DIR
+COOKIES_DIR = (
+    os.path.join(PWA_DIR, "temp")
+    if IS_IOS_ON_DEVICE
+    else (PERSISTENT_TEMP if (IS_WINDOWS and os.path.isdir(r"D:\kenthoinach\iphone_pwa")) else TEMP_DIR)
+)
 os.makedirs(TEMP_DIR, exist_ok=True)
 os.makedirs(COOKIES_DIR, exist_ok=True)
 COOKIES_FILE = os.path.join(COOKIES_DIR, "yt_cookies.txt")
@@ -116,6 +125,33 @@ def _find_ytdlp_exe():
         if os.path.isfile(cand):
             return cand
     return "yt-dlp"
+
+
+def _ytdlp_cmd():
+    p = shutil.which("yt-dlp")
+    if p and not IS_IOS_ON_DEVICE:
+        return [p]
+    if IS_WINDOWS:
+        exe = _find_ytdlp_exe()
+        if exe != "yt-dlp":
+            return [exe]
+    try:
+        import importlib.util
+        if importlib.util.find_spec("yt_dlp") is not None:
+            return [sys.executable, "-m", "yt_dlp"]
+    except Exception:
+        pass
+    return [p or "yt-dlp"]
+
+
+def _has_curl_cffi():
+    if IS_WINDOWS:
+        return True
+    try:
+        import importlib.util
+        return importlib.util.find_spec("curl_cffi") is not None
+    except Exception:
+        return False
 
 
 def _find_ffmpeg_dir():
@@ -269,6 +305,8 @@ def find_bridge_port():
 
 
 def _cleanup_old_temp_files(max_age_sec=14400):
+    if IS_IOS_ON_DEVICE:
+        return
     use_ssd_temp = (IS_WINDOWS and not CLOUD_MODE and os.path.normcase(TEMP_DIR) == os.path.normcase(SSD_TEMP))
     if not CLOUD_MODE and not use_ssd_temp:
         return
@@ -768,7 +806,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
     out_template = os.path.join(TEMP_DIR, f"{prefix}%(title).70B.%(ext)s")
     u_low = url.lower()
 
-    ytdlp_exe = _find_ytdlp_exe()
+    ytdlp_cmd = _ytdlp_cmd()
     ffmpeg_dir = _find_ffmpeg_dir()
     deno_exe = _find_deno_exe()
     aria2_exe = _find_aria2_exe()
@@ -798,7 +836,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         "douyin.com", "iesdouyin.com", "v.douyin.com",
         "threads.net", "threads.com", "x.com", "twitter.com", "bilibili.com",
     )
-    if any(k in u_low for k in social_hosts):
+    if any(k in u_low for k in social_hosts) and _has_curl_cffi():
         base_flags.extend(["--impersonate", "chrome"])
     if "douyin.com" in u_low or "iesdouyin.com" in u_low:
         base_flags.extend(["--referer", "https://www.douyin.com/"])
@@ -809,7 +847,8 @@ def run_phone_download_worker(job_id, url, quality, options=None):
 
     is_yt = ("youtube.com" in u_low or "youtu.be" in u_low)
     if is_yt:
-        base_flags.extend(["--extractor-args", "youtube:player_client=default,android_vr"])
+        yt_clients = "youtube:player_client=android_vr,ios,default" if (IS_IOS_ON_DEVICE or not deno_exe) else "youtube:player_client=default,android_vr"
+        base_flags.extend(["--extractor-args", yt_clients])
         if deno_exe:
             base_flags.extend(["--js-runtimes", f"deno:{deno_exe}"])
 
@@ -829,7 +868,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             sub_safe_flags = ["--skip-download", "--ignore-no-formats-error", "--ignore-errors", "--retries", "2"]
             job["progress"] = "Đang tìm phụ đề gốc..."
             cmd_s1 = [
-                ytdlp_exe, *sub_safe_flags, "--write-subs",
+                *ytdlp_cmd, *sub_safe_flags, "--write-subs",
                 "--sub-langs", sub_langs, "--convert-subs", sub_format
             ] + base_flags + [url]
             _rc, last_err = _run_ytdlp_stream(cmd_s1, job)
@@ -841,7 +880,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             if not sub_files and auto_subs:
                 job["progress"] = "Đang lấy phụ đề tự động gốc..."
                 cmd_s2 = [
-                    ytdlp_exe, *sub_safe_flags, "--write-auto-subs",
+                    *ytdlp_cmd, *sub_safe_flags, "--write-auto-subs",
                     "--sub-langs", ".*-orig", "--convert-subs", sub_format
                 ] + base_flags + [url]
                 _rc2, err2 = _run_ytdlp_stream(cmd_s2, job)
@@ -853,7 +892,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 ]
                 if not sub_files and sub_langs and sub_langs != "all":
                     cmd_s3 = [
-                        ytdlp_exe, *sub_safe_flags, "--write-auto-subs",
+                        *ytdlp_cmd, *sub_safe_flags, "--write-auto-subs",
                         "--sub-langs", sub_langs, "--convert-subs", sub_format
                     ] + base_flags + [url]
                     _run_ytdlp_stream(cmd_s3, job)
@@ -885,7 +924,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             return
 
         # ---------- MODE B: AUDIO / VIDEO ----------
-        cmd = [ytdlp_exe]
+        cmd = list(ytdlp_cmd)
         if aria2_exe and not is_hls:
             cmd.extend(["--downloader", aria2_exe, "--downloader-args", "aria2c:-x 16 -s 16 -k 1M"])
 
@@ -906,7 +945,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             cloud_yt_cap = None
             if CLOUD_MODE and is_yt and not max_h:
                 try:
-                    dur_cmd = [ytdlp_exe, "--no-warnings", "--print", "%(duration)s", "--skip-download"] + base_flags + [url]
+                    dur_cmd = [*ytdlp_cmd, "--no-warnings", "--print", "%(duration)s", "--skip-download"] + base_flags + [url]
                     dr = subprocess.run(dur_cmd, capture_output=True, text=True, timeout=10)
                     dur_val = float((dr.stdout or "").strip().splitlines()[0] or 0) if dr.returncode == 0 and (dr.stdout or "").strip() else 9999
                 except Exception:
@@ -997,7 +1036,9 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                     fallback_cmd.append("youtube:player_client=android_vr")
                 else:
                     fallback_cmd.append(tok)
-            fallback_cmd.extend(["--impersonate", "chrome", url])
+            if _has_curl_cffi():
+                fallback_cmd.extend(["--impersonate", "chrome"])
+            fallback_cmd.append(url)
             _rc2, err2 = _run_ytdlp_stream(fallback_cmd, job)
             if err2:
                 last_err = err2
@@ -1024,7 +1065,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 try:
                     auto_lang_arg = ",".join(missing_langs) if missing_langs else ".*-orig"
                     cmd_auto = [
-                        ytdlp_exe, "--skip-download", "--ignore-no-formats-error", "--ignore-errors", "--retries", "2",
+                        *ytdlp_cmd, "--skip-download", "--ignore-no-formats-error", "--ignore-errors", "--retries", "2",
                         "--write-auto-subs", "--sub-langs", auto_lang_arg,
                         "--convert-subs", sub_format
                     ] + base_flags + [url]
@@ -1267,8 +1308,13 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 "status": "ok" if (port or CLOUD_MODE) else "pc_only",
                 "app": "VU DOWNLOADER FINAL",
                 "version": "4.0.0",
-                "edition": "Cloud 24/7 Standalone" if CLOUD_MODE else "PC Turbo + iPhone 12 Liquid Glass",
-                "cloud_mode": CLOUD_MODE,
+                "edition": (
+                    "iPhone 12 a-Shell (Mạng trực tiếp)"
+                    if IS_IOS_ON_DEVICE
+                    else ("Cloud 24/7 Standalone" if CLOUD_MODE else "PC Turbo + iPhone 12 Liquid Glass")
+                ),
+                "cloud_mode": CLOUD_MODE and (not IS_IOS_ON_DEVICE),
+                "ios_on_device": IS_IOS_ON_DEVICE,
                 "bridge_connected": bool(port),
                 "bridge_port": port,
                 "aria2_enabled": bool(_find_aria2_exe()),
@@ -1552,10 +1598,10 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             try:
-                ytdlp_exe = _find_ytdlp_exe()
+                ytdlp_cmd = _ytdlp_cmd()
                 deno_exe = _find_deno_exe()
                 u_low = url.lower()
-                cmd = [ytdlp_exe, "--dump-json", "-s", "--no-warnings"]
+                cmd = [*ytdlp_cmd, "--dump-json", "-s", "--no-warnings"]
                 social_hosts = (
                     "tiktok.com", "vm.tiktok", "vt.tiktok",
                     "instagram.com", "instagr.am",
@@ -1563,7 +1609,7 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                     "douyin.com", "iesdouyin.com", "v.douyin.com",
                     "threads.net", "threads.com", "x.com", "twitter.com",
                 )
-                if any(k in u_low for k in social_hosts):
+                if any(k in u_low for k in social_hosts) and _has_curl_cffi():
                     cmd.extend(["--impersonate", "chrome"])
                 if "douyin.com" in u_low or "iesdouyin.com" in u_low:
                     cmd.extend(["--referer", "https://www.douyin.com/"])
@@ -1571,7 +1617,8 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 if cookies_file:
                     cmd.extend(["--cookies", cookies_file])
                 if "youtube.com" in u_low or "youtu.be" in u_low:
-                    cmd.extend(["--extractor-args", "youtube:player_client=android_vr,default"])
+                    yt_clients = "youtube:player_client=android_vr,ios,default" if (IS_IOS_ON_DEVICE or not deno_exe) else "youtube:player_client=android_vr,default"
+                    cmd.extend(["--extractor-args", yt_clients])
                     if deno_exe:
                         cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
                 cmd.append(url)
