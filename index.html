@@ -876,16 +876,13 @@
         <span class="card-title">03 / Tùy chỉnh Audio &amp; Phụ Đề</span>
       </div>
 
-      <div class="opt-row">
-        <div class="opt-text">
-          <div class="opt-title">🎙️ Âm thanh gốc + tiếng Việt</div>
-          <div class="opt-sub">Giữ 2 track audio khi YouTube hỗ trợ</div>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="chkDualAudio" checked>
-          <span class="slider"></span>
-        </label>
+      <div class="sub-section-label" style="margin-top:0;">Chế độ Âm thanh / Lồng tiếng YouTube</div>
+      <div class="quality-grid" id="audioModeGrid" style="margin-bottom:6px;">
+        <div class="q-btn active" data-audiomode="original">🎙️ Giọng gốc</div>
+        <div class="q-btn" data-audiomode="vi">🇻🇳 Lồng tiếng Việt</div>
+        <div class="q-btn" data-audiomode="dual">🎧 Song ngữ (2 track)</div>
       </div>
+      <div class="opt-sub" style="margin-bottom:12px; padding:0 2px;">Chọn <b>Giọng gốc</b> hoặc <b>Tiếng Việt</b> để lưu Kho Ảnh 1 tiếng chuẩn; chọn <b>Song ngữ</b> để tự chuyển đổi trong Tệp (Files) / VLC (không phát đè 2 tiếng).</div>
 
       <div class="sub-section-label">Chế độ Phụ đề theo yêu cầu</div>
       <div class="sub-mode-grid" id="subModeGrid">
@@ -1055,6 +1052,7 @@ const $ = s => document.querySelector(s);
 const LOCAL_PC_ORIGIN = "https://DESKTOP-HP71OCG.local:7789";
 
 let selectedQuality = "max";
+let selectedAudioMode = localStorage.getItem("vu_audio_mode") || "dual";
 let selectedSubMode = "embed";
 let selectedSubFormat = "srt";
 let activeJobId = null;
@@ -1229,6 +1227,21 @@ document.querySelectorAll(".quality-grid .q-btn, .audio-grid .q-btn").forEach(bt
   };
 });
 
+// Audio mode selection (persisted in localStorage)
+document.querySelectorAll("#audioModeGrid .q-btn").forEach(btn => {
+  if (btn.dataset.audiomode === selectedAudioMode) {
+    document.querySelectorAll("#audioModeGrid .q-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+  }
+  btn.onclick = () => {
+    haptic(10);
+    document.querySelectorAll("#audioModeGrid .q-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    selectedAudioMode = btn.dataset.audiomode;
+    try { localStorage.setItem("vu_audio_mode", selectedAudioMode); } catch (e) {}
+  };
+});
+
 // Sub mode selection
 document.querySelectorAll("#subModeGrid .q-btn").forEach(btn => {
   btn.onclick = () => {
@@ -1383,7 +1396,8 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
     const payload = {
       url,
       quality: useQuality,
-      dual_audio: $("#chkDualAudio").checked,
+      audio_mode: selectedAudioMode,
+      dual_audio: selectedAudioMode === "dual",
       sub_mode: useSubMode,
       sub_langs: $("#subLangsInput").value.trim() || "vi,en",
       sub_format: selectedSubFormat,
@@ -1630,6 +1644,21 @@ async function checkServerStatus(probePc = false) {
       txt.textContent = data.bridge_connected ? "PC + iPhone OK" : "iPhone Sẵn sàng";
     }
     $("#cookieBadge").textContent = data.cookies_set ? "✅ Đã nạp Cookies" : "Chưa nạp cookies";
+    if (!data.cookies_set) {
+      try {
+        const savedCk = localStorage.getItem("vu_saved_cookies");
+        if (savedCk && !window._cookieSyncInFlight) {
+          window._cookieSyncInFlight = true;
+          fetch(apiUrl("/api/set_cookies"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cookies: savedCk })
+          }).then(r => r.json()).then(sd => {
+            if (sd && sd.status === "success") $("#cookieBadge").textContent = "✅ Đã nạp Cookies";
+          }).catch(() => {}).finally(() => { window._cookieSyncInFlight = false; });
+        }
+      } catch (e) {}
+    }
     syncActionButtons();
   } catch (e) {
     badge.style.color = "var(--danger)";
@@ -1763,14 +1792,16 @@ $("#btnSaveCookies").onclick = async () => {
     });
     const d = await res.json();
     if (d.status === "success") {
+      try { localStorage.setItem("vu_saved_cookies", ck); } catch (e) {}
       $("#cookieBadge").textContent = "✅ Đã nạp Cookies";
       $("#cookieDrawer").style.display = "none";
-      showToast("Đã lưu YouTube Cookies!");
+      showToast("Đã lưu & tự đồng bộ YouTube Cookies!");
     }
   } catch (e) { showToast("Lỗi lưu cookies", "❌"); }
 };
 $("#btnClearCookies").onclick = async () => {
   try {
+    try { localStorage.removeItem("vu_saved_cookies"); } catch (e) {}
     await fetch(apiUrl("/api/clear_cookies"), { method: "POST", body: "{}" });
     $("#cookieInput").value = "";
     $("#cookieBadge").textContent = "Chưa nạp cookies";
