@@ -363,8 +363,39 @@ def get_recent_downloaded_files(limit=12):
     return list(seen.values())[:limit]
 
 
+def _probe_via_ffmpeg_stderr(filepath):
+    """Fallback media inspector using `ffmpeg -i` when ffprobe is unavailable (e.g. iOS a-Shell)."""
+    ffmpeg_exe = _get_ffmpeg_exe()
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    v_codec, a_codec, w_px, h_px, dur, a_streams = "", "", 0, 0, 0.0, []
+    try:
+        res = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-i", filepath],
+            capture_output=True, text=True, timeout=15, encoding="utf-8", errors="replace", creationflags=creationflags
+        )
+        txt = (res.stderr or "") + "\n" + (res.stdout or "")
+        dm = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", txt)
+        if dm:
+            dur = int(dm.group(1)) * 3600 + int(dm.group(2)) * 60 + float(dm.group(3))
+        vm = re.search(r"Stream #\d+:\d+[^:]*:\s*Video:\s*([A-Za-z0-9_]+)(?:\s*\(([^)]+)\))?.*?,\s*(\d{2,5})x(\d{2,5})", txt)
+        if vm:
+            vc = vm.group(1).lower()
+            v_codec = "hevc_retag" if (vc == "hevc" and "hev1" in txt.lower() and "hvc1" not in txt.lower()) else vc
+            w_px, h_px = int(vm.group(3)), int(vm.group(4))
+        for am in re.finditer(r"Stream #\d+:\d+(?:\(([a-zA-Z-]+)\))?[^:]*:\s*Audio:\s*([A-Za-z0-9_]+)(.*)", txt):
+            lg = (am.group(1) or "").lower()
+            ac = am.group(2).lower()
+            rest = am.group(3) or ""
+            if not a_codec:
+                a_codec = ac
+            a_streams.append({"codec": ac, "lang": lg, "title": "", "default": 1 if "(default)" in rest else 0})
+    except Exception:
+        pass
+    return v_codec, a_codec, w_px, h_px, dur, a_streams
+
+
 def _probe_media_info(filepath):
-    """Return (video_codec, audio_codec, width, height, duration_sec) via ffprobe."""
+    """Return (video_codec, audio_codec, width, height, duration_sec) via ffprobe (or ffmpeg fallback)."""
     ffprobe_exe = _find_ffprobe_exe()
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     v_codec, a_codec, width, height, duration = "", "", 0, 0, 0.0
@@ -393,6 +424,10 @@ def _probe_media_info(filepath):
                     a_codec = (s.get("codec_name") or "").lower()
     except Exception:
         pass
+    if not v_codec:
+        vc2, ac2, w2, h2, d2, _ = _probe_via_ffmpeg_stderr(filepath)
+        if vc2:
+            return vc2, ac2 or a_codec, w2 or width, h2 or height, d2 or duration
     return v_codec, a_codec, width, height, duration
 
 
@@ -605,6 +640,8 @@ def _probe_audio_streams(filepath):
                 })
     except Exception:
         pass
+    if not streams:
+        _, _, _, _, _, streams = _probe_via_ffmpeg_stderr(filepath)
     return streams
 
 

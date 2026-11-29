@@ -1,26 +1,29 @@
 """
-VU DOWNLOADER FINAL v4.2 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v4.3 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay 100% doc lap bang chinh mang 4G/Wi-Fi cua iPhone 12 — KHONG CAN BAT PC!
-Ho tro: 4K/1080p, 2 tieng (Tieng Viet + Anh goc khong phat de), da phu de (.srt vi+en), MP3/M4A/FLAC.
 
-Khoi dong nhanh Web UI tren iPhone (http://127.0.0.1:7788/):
+Che do khuyên dung cho video dai 20-60 phut (khong lo iOS treo nen):
+    python vu_ios.py
+
+Che do Web giao dien giong App (http://127.0.0.1:7788/):
     python vu_ios.py --web
 
-Cap nhat giao dien moi nhat tu Cloud:
-    python vu_ios.py --web --update
+Cap nhat code moi nhat tu Cloud:
+    python vu_ios.py --update
 """
 import importlib.util
 import os
 import re
 import runpy
-import shutil
 import subprocess
 import sys
 import threading
 import time
+import uuid
 
 OUT_DIR = os.path.expanduser("~/Documents/VuDownloads")
 PWA_DIR = os.path.expanduser("~/Documents/vu_pwa")
+BASE_URL = "https://vu-downloader-final.onrender.com"
 os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(PWA_DIR, exist_ok=True)
 
@@ -30,6 +33,16 @@ def _clean_url(raw):
     return m.group(1).rstrip('/?,.;:!)]}“’”"\'') if m else (raw or "").strip()
 
 
+def _read_clipboard_url():
+    try:
+        r = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=2)
+        if r.returncode == 0 and "http" in (r.stdout or "").lower():
+            return _clean_url(r.stdout)
+    except Exception:
+        pass
+    return ""
+
+
 def _ensure_ytdlp():
     if importlib.util.find_spec("yt_dlp") is not None:
         return
@@ -37,81 +50,185 @@ def _ensure_ytdlp():
     subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"], check=False)
 
 
-def _ytdlp_cmd():
-    if importlib.util.find_spec("yt_dlp") is not None:
-        return [sys.executable, "-m", "yt_dlp"]
-    return [shutil.which("yt-dlp") or "yt-dlp"]
+def _sync_pwa_bundle(force=False):
+    srv_path = os.path.join(PWA_DIR, "server.py")
+    idx_path = os.path.join(PWA_DIR, "index.html")
+    if not (force or (not os.path.isfile(srv_path)) or (not os.path.isfile(idx_path))):
+        return srv_path
+    print("Dang dong bo engine VU DOWNLOADER moi nhat ve iPhone...")
+    for fname in ("server.py", "index.html", "manifest.json", "sw.js"):
+        subprocess.run(["curl", "-fsSL", f"{BASE_URL}/{fname}", "-o", os.path.join(PWA_DIR, fname)], check=False)
+    os.makedirs(os.path.join(PWA_DIR, "icons"), exist_ok=True)
+    for ic in ("icon-192.png", "icon-512.png", "apple-touch-icon.png", "vu_face.png"):
+        subprocess.run(["curl", "-fsSL", f"{BASE_URL}/icons/{ic}", "-o", os.path.join(PWA_DIR, "icons", ic)], check=False)
+    if force:
+        subprocess.run(["curl", "-fsSL", f"{BASE_URL}/vu_ios.py", "-o", os.path.abspath(__file__)], check=False)
+    return srv_path
 
 
-def _has_curl_cffi():
-    return importlib.util.find_spec("curl_cffi") is not None
+def _load_server_engine():
+    os.environ["VU_IOS_ON_DEVICE"] = "1"
+    srv_path = _sync_pwa_bundle(force=("--update" in sys.argv))
+    if PWA_DIR not in sys.path:
+        sys.path.insert(0, PWA_DIR)
+    import server as vu_srv
+    return vu_srv
+
+
+def _prompt_custom_options():
+    print("\n--- TUY CHINH CHI TIET ---")
+    print("Chat luong: [1] Max (4K/2K) | [2] 1080p FHD | [3] 720p | [4] 480p")
+    print("Audio/Sub:  [5] MP3 320k    | [6] M4A       | [7] FLAC | [8] Chi File Sub")
+    q_map = {"1": "max", "2": "1080", "3": "720", "4": "480", "5": "mp3", "6": "m4a", "7": "flac", "8": "sub"}
+    qc = (input("Chon muc (mac dinh 2 - 1080p): ").strip() or "2")
+    quality = q_map.get(qc, "1080")
+
+    audio_mode = "dual"
+    sub_mode = "embed"
+    sub_langs = "vi,en"
+    sub_format = "srt"
+
+    if quality not in ("mp3", "m4a", "flac", "wav", "sub"):
+        print("\nGiong noi (YouTube):")
+        print("  [1] Song ngu 2 track: Tieng Viet mac dinh + Anh goc [Mac dinh]")
+        print("  [2] Chi Tieng Viet long tieng (1 track)")
+        print("  [3] Chi Giong goc (1 track)")
+        ac = input("Chon giong (mac dinh 1): ").strip() or "1"
+        audio_mode = {"1": "dual", "2": "vi", "3": "original"}.get(ac, "dual")
+
+        print("\nPhu de:")
+        print("  [1] Nhung vao MP4 (bat/tat duoc) + File .srt roi [Mac dinh]")
+        print("  [2] In cung sub len video (Hardsub)")
+        print("  [3] Tat phu de")
+        sc = input("Chon sub (mac dinh 1): ").strip() or "1"
+        sub_mode = {"1": "embed", "2": "hardsub", "3": "none"}.get(sc, "embed")
+
+    if quality == "sub" or sub_mode in ("embed", "hardsub"):
+        if quality == "sub":
+            sub_mode = "only"
+        custom_l = input("Ngon ngu sub (mac dinh vi,en - go 'all' de lay tat): ").strip()
+        if custom_l:
+            sub_langs = custom_l
+        sf = input("Dinh dang sub [srt/vtt/ass] (mac dinh srt): ").strip().lower()
+        if sf in ("srt", "vtt", "ass"):
+            sub_format = sf
+
+    return quality, {
+        "dual_audio": (audio_mode == "dual"),
+        "audio_mode": audio_mode,
+        "sub_mode": sub_mode,
+        "sub_langs": sub_langs,
+        "sub_format": sub_format,
+        "auto_subs": True,
+    }
 
 
 def run_cli():
     _ensure_ytdlp()
-    print("=" * 48)
-    print("  VU DOWNLOADER FINAL v4.2 — iPhone 12 (a-Shell)")
-    print("  Mang iPhone truc tiep · 4K/1080p · Sub · Dub")
-    print("=" * 48)
-    url = _clean_url(input("\nDan link Video (YouTube/TikTok/FB/IG/Douyin): "))
-    if not url:
-        return
+    vu_srv = _load_server_engine()
 
-    print("\nChon che do tai:")
-    print("  [1] Video TOI DA + 2 tieng (Viet + Goc) + Sub vi,en")
-    print("  [2] Video 1080p FHD + 2 tieng + Sub (Nhanh chuan Kho Anh)")
-    print("  [3] Video 720p HD (Nhe may)")
-    print("  [4] Chi Nhac MP3 (320kbps)")
-    print("  [5] Chi Nhac M4A / FLAC")
-    print("  [6] Chi File Phu De (.srt vi,en)")
-    choice = input("Nhap so (mac dinh 1): ").strip() or "1"
+    print("=" * 52)
+    print("  VU DOWNLOADER FINAL v4.3 — iPhone 12 (a-Shell)")
+    print("  Mang 4G/Wi-Fi iPhone · Khong lo iOS treo nen")
+    print("  1080p/4K · Song ngu Viet+Anh · Da Sub · No-Overlap")
+    print("=" * 52)
 
-    u_low = url.lower()
-    out_tmpl = os.path.join(OUT_DIR, "%(title).70B.%(ext)s")
-    base = [
-        *_ytdlp_cmd(), "--no-mtime", "--no-warnings",
-        "--concurrent-fragments", "16", "--http-chunk-size", "10M",
-        "--retries", "8", "-o", out_tmpl
-    ]
-    ck_file = os.path.join(PWA_DIR, "temp", "yt_cookies.txt")
-    if os.path.isfile(ck_file) and os.path.getsize(ck_file) > 20:
-        base.extend(["--cookies", ck_file])
-    if any(k in u_low for k in ("tiktok.com", "instagram.com", "facebook.com", "fb.watch", "douyin.com", "iesdouyin.com")) and _has_curl_cffi():
-        base.extend(["--impersonate", "chrome"])
-    if "douyin.com" in u_low or "iesdouyin.com" in u_low:
-        base.extend(["--referer", "https://www.douyin.com/"])
-    is_yt = ("youtube.com" in u_low or "youtu.be" in u_low)
-    if is_yt:
-        base.extend(["--extractor-args", "youtube:player_client=android_vr,ios,default"])
+    while True:
+        try:
+            clip_url = _read_clipboard_url()
+            if clip_url:
+                print(f"\nLink trong Clipboard: {clip_url}")
+                raw = input("Bam Enter de dung luon, dan link khac, hoac 'q' de thoat: ").strip()
+                if raw.lower() == "q":
+                    break
+                url = _clean_url(raw) if raw else clip_url
+            else:
+                raw = input("\nDan link Video (hoac 'q' de thoat): ").strip()
+                if not raw or raw.lower() == "q":
+                    break
+                url = _clean_url(raw)
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
 
-    if choice == "4":
-        cmd = base + ["-x", "--audio-format", "mp3", "--audio-quality", "0", "-f", "ba/b", url]
-    elif choice == "5":
-        afmt = input("Chon flac hoac m4a (mac dinh m4a): ").strip().lower() or "m4a"
-        cmd = base + ["-x", "--audio-format", afmt, "--audio-quality", "0", "-f", "ba/b", url]
-    elif choice == "6":
-        langs = input("Ngon ngu sub (vd: vi,en hoac all, mac dinh vi,en): ").strip() or "vi,en"
-        cmd = base + [
-            "--skip-download", "--ignore-no-formats-error", "--ignore-errors",
-            "--write-subs", "--write-auto-subs", "--sub-langs", f"{langs},.*-orig",
-            "--convert-subs", "srt", url
-        ]
-    else:
-        cap = "1080" if choice == "2" else ("720" if choice == "3" else "")
-        res_key = f"res:{cap}" if cap else "res"
-        sort_s = f"{res_key},fps,hdr:12,vcodec:h264,aext:m4a,proto,br,size" if is_yt else f"{res_key},fps,hdr:12,br,size,vcodec,acodec"
-        fmt = "bv*+ba[language^=vi]/bv*+ba/b/best" if is_yt else "bv*+ba/b/best"
-        cmd = base + [
-            "-f", fmt, "-S", sort_s,
-            "--merge-output-format", "mp4/mkv",
-            "--write-subs", "--write-auto-subs", "--sub-langs", "vi,en", "--convert-subs", "srt",
-            url
-        ]
+        if not url.startswith("http"):
+            print("Link khong hop le, thu lai!")
+            continue
 
-    print("\nDang tai bang mang iPhone 12...")
-    subprocess.run(cmd)
-    print("\nXONG! Mo app Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
-    print("Muon dua vao Kho Anh: Cham giu video -> Chia se -> Luu video.")
+        print("\nChon che do nhanh:")
+        print("  [1] 1080p FHD Sieu toc (0s chuyen ma, 2 tieng Viet+Goc + Sub vi,en) [Mac dinh]")
+        print("  [2] Toi da (4K/2K + 2 tieng Viet+Goc + Sub vi,en)")
+        print("  [3] Tuy chinh chi tiet (MP3 / FLAC / Chi Sub / Chon ngon ngu)")
+        mode_c = input("Nhap so (mac dinh 1): ").strip() or "1"
+
+        if mode_c == "3":
+            quality, options = _prompt_custom_options()
+        elif mode_c == "2":
+            quality = "max"
+            options = {
+                "dual_audio": True,
+                "audio_mode": "dual",
+                "sub_mode": "embed",
+                "sub_langs": "vi,en",
+                "sub_format": "srt",
+                "auto_subs": True,
+            }
+        else:
+            quality = "1080"
+            options = {
+                "dual_audio": True,
+                "audio_mode": "dual",
+                "sub_mode": "embed",
+                "sub_langs": "vi,en",
+                "sub_format": "srt",
+                "auto_subs": True,
+            }
+
+        job_id = str(uuid.uuid4())[:8]
+        vu_srv.JOBS[job_id] = {
+            "id": job_id,
+            "url": url,
+            "quality": quality,
+            "options": options,
+            "status": "queued",
+            "progress": "0%",
+            "created_at": time.time(),
+        }
+
+        print(f"\nBat dau xu ly [{quality.upper()} | {options['audio_mode']} | sub:{options['sub_mode']}]...")
+        t0 = time.time()
+        worker = threading.Thread(
+            target=vu_srv.run_phone_download_worker,
+            args=(job_id, url, quality, options),
+            daemon=True,
+        )
+        worker.start()
+
+        last_line = ""
+        while worker.is_alive():
+            j = vu_srv.JOBS.get(job_id, {})
+            line = f"  [{time.time() - t0:5.1f}s] {j.get('status', '...')} · {j.get('progress', '')} {j.get('speed', '')}".strip()
+            if line != last_line:
+                print(line, flush=True)
+                last_line = line
+            time.sleep(1.0)
+
+        j = vu_srv.JOBS.get(job_id, {})
+        dt = time.time() - t0
+        if j.get("status") == "done":
+            mb = round((j.get("file_size") or 0) / (1024 * 1024), 1)
+            print("\n" + "=" * 52)
+            print(f"XONG TRONG {dt:.1f}s!")
+            print(f"  File: {j.get('filename')} ({mb} MB)")
+            if j.get("video_resolution"):
+                print(f"  Chuan: {j.get('video_resolution')} | {j.get('video_codec')}/{j.get('audio_codec')}")
+            if j.get("sub_filename"):
+                print(f"  Sub:  {j.get('sub_filename')}")
+            print("  Vi tri: Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
+            print("  Chuyen giong/sub: Mo video -> Cham 💬 hoac ⋯ goc duoi phai.")
+            print("=" * 52)
+        else:
+            print(f"\n[LOI]: {j.get('error') or 'Khong tai duoc video nay'}")
 
 
 def _open_safari_soon():
@@ -124,34 +241,25 @@ def _open_safari_soon():
 
 def run_web():
     _ensure_ytdlp()
-    base_url = "https://vu-downloader-final.onrender.com"
-    force_update = "--update" in sys.argv
-    srv_path = os.path.join(PWA_DIR, "server.py")
-    idx_path = os.path.join(PWA_DIR, "index.html")
-    need_sync = force_update or (not os.path.isfile(srv_path)) or (not os.path.isfile(idx_path))
-
-    if need_sync:
-        print("Dang dong bo giao dien VU DOWNLOADER v4.2 ve iPhone...")
-        for fname in ("server.py", "index.html", "manifest.json", "sw.js"):
-            subprocess.run(["curl", "-fsSL", f"{base_url}/{fname}", "-o", os.path.join(PWA_DIR, fname)], check=False)
-        os.makedirs(os.path.join(PWA_DIR, "icons"), exist_ok=True)
-        for ic in ("icon-192.png", "icon-512.png", "apple-touch-icon.png", "vu_face.png"):
-            subprocess.run(["curl", "-fsSL", f"{base_url}/icons/{ic}", "-o", os.path.join(PWA_DIR, "icons", ic)], check=False)
-
+    srv_path = _sync_pwa_bundle(force=("--update" in sys.argv))
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
-    print("=" * 50)
-    print("  VU DOWNLOADER FINAL — iPhone 12 (Mang 4G/Wi-Fi)")
-    print("  Link giao dien: http://127.0.0.1:7788/")
-    print("  Luu thang vao: Tep (Files) -> a-Shell -> VuDownloads")
-    print("  (Giu app a-Shell mo khi dang tai!)")
-    print("=" * 50)
+    print("=" * 52)
+    print("  VU DOWNLOADER FINAL v4.3 — Web UI tren iPhone 12")
+    print("  Link: http://127.0.0.1:7788/")
+    print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
+    print("=" * 52)
     threading.Thread(target=_open_safari_soon, daemon=True).start()
     runpy.run_path(srv_path, run_name="__main__")
 
 
 if __name__ == "__main__":
-    if "--web" in sys.argv:
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print((__doc__ or "").strip())
+    elif "--update" in sys.argv and "--web" not in sys.argv:
+        _sync_pwa_bundle(force=True)
+        print("Da cap nhat phien ban moi nhat!")
+    elif "--web" in sys.argv:
         run_web()
     else:
         run_cli()
