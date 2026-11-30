@@ -444,7 +444,7 @@ def _detect_hw_encoders(ffmpeg_exe):
     global _HW_ENCODER_CACHE
     if _HW_ENCODER_CACHE is not None:
         return _HW_ENCODER_CACHE
-    if CLOUD_MODE or sys.platform != "win32":
+    if CLOUD_MODE or (sys.platform != "win32" and not IS_IOS_ON_DEVICE and sys.platform != "darwin"):
         _HW_ENCODER_CACHE = {"h264": "libx264", "hevc": None, "hwaccel": None}
         return _HW_ENCODER_CACHE
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -452,11 +452,26 @@ def _detect_hw_encoders(ffmpeg_exe):
     found_hevc = None
     found_hwaccel = None
 
-    h264_candidates = [
-        ("h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p2", "-cq", "21"], "cuda"),
-        ("h264_amf", ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", "4M"], "d3d11va"),
-        ("h264_qsv", ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "21"], "d3d11va"),
-    ]
+    if sys.platform == "win32":
+        h264_candidates = [
+            ("h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p2", "-cq", "21"], "cuda"),
+            ("h264_amf", ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", "4M"], "d3d11va"),
+            ("h264_qsv", ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "21"], "d3d11va"),
+        ]
+        hevc_candidates = [
+            ("hevc_nvenc", ["-c:v", "hevc_nvenc", "-preset", "p2", "-cq", "23"]),
+            ("hevc_amf", ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", "4M"]),
+            ("hevc_qsv", ["-c:v", "hevc_qsv", "-preset", "veryfast", "-global_quality", "23"]),
+        ]
+    else:
+        # iOS (a-Shell) / macOS Apple Silicon Media Engine via VideoToolbox
+        h264_candidates = [
+            ("h264_videotoolbox", ["-c:v", "h264_videotoolbox", "-b:v", "4M"], None),
+        ]
+        hevc_candidates = [
+            ("hevc_videotoolbox", ["-c:v", "hevc_videotoolbox", "-b:v", "6M"]),
+        ]
+
     for name, flags, hwacc in h264_candidates:
         try:
             r = subprocess.run(
@@ -471,11 +486,6 @@ def _detect_hw_encoders(ffmpeg_exe):
         except Exception:
             continue
 
-    hevc_candidates = [
-        ("hevc_nvenc", ["-c:v", "hevc_nvenc", "-preset", "p2", "-cq", "23"]),
-        ("hevc_amf", ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", "4M"]),
-        ("hevc_qsv", ["-c:v", "hevc_qsv", "-preset", "veryfast", "-global_quality", "23"]),
-    ]
     for name, flags in hevc_candidates:
         try:
             r = subprocess.run(
@@ -521,6 +531,8 @@ def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False):
             return ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "hvc1"]
         if hevc == "hevc_qsv":
             return ["-c:v", "hevc_qsv", "-preset", "veryfast", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "hvc1"]
+        if hevc == "hevc_videotoolbox":
+            return ["-c:v", "hevc_videotoolbox", "-b:v", bv, "-maxrate", maxr, "-tag:v", "hvc1"]
 
     enc = caps["h264"]
     if enc == "h264_nvenc":
@@ -529,6 +541,8 @@ def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False):
         return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", bv, "-maxrate", maxr, *pix_flags]
     if enc == "h264_qsv":
         return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", bv, "-maxrate", maxr, *pix_flags]
+    if enc == "h264_videotoolbox":
+        return ["-c:v", "h264_videotoolbox", "-b:v", bv, "-maxrate", maxr]
     preset = "ultrafast" if CLOUD_MODE else "veryfast"
     flags = ["-threads", "1"] if CLOUD_MODE else []
     flags.extend(["-c:v", "libx264", "-preset", preset, "-crf", "18", "-pix_fmt", "yuv420p"])
@@ -647,10 +661,16 @@ def _probe_audio_streams(filepath):
 
 def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job=None, audio_mode="dual"):
     """Ensure MP4/MKV/WEBM uses H.264/HEVC (hvc1) + AAC + iOS alternate_group audio & multi-sub via zero-copy GPU."""
+    ffmpeg_exe = _get_ffmpeg_exe()
     v_codec, a_codec, w_px, h_px, duration_sec = _probe_media_info(filepath)
     audio_streams = _probe_audio_streams(filepath)
-    v_ok = v_codec in ("h264", "hevc")
-    v_copy = v_codec in ("h264", "hevc", "hevc_retag")
+    caps = _detect_hw_encoders(ffmpeg_exe)
+    is_uhd = ((w_px or 0) * (h_px or 0)) > (1920 * 1080 * 1.15)
+    no_hw_uhd_enc = (caps["hevc"] is None) and (caps["h264"] == "libx264")
+    # Never CPU-transcode 2K/4K/8K on iPhone or Cloud Free (would take hours / OOM): fast stream-copy VP9/AV1 into MP4!
+    uhd_fast_remux = is_uhd and no_hw_uhd_enc and (IS_IOS_ON_DEVICE or CLOUD_MODE) and v_codec in ("vp9", "av1", "av01")
+    v_ok = v_codec in ("h264", "hevc") or uhd_fast_remux
+    v_copy = v_codec in ("h264", "hevc", "hevc_retag") or uhd_fast_remux
     a_ok = (len(audio_streams) == 0) or all(s["codec"] in ("aac", "alac", "mp3") for s in audio_streams)
     is_mp4 = filepath.lower().endswith(".mp4")
 
@@ -666,8 +686,6 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
 
     if is_mp4 and v_ok and a_ok and not has_sub and not multi_audio_conflict:
         return filepath
-
-    ffmpeg_exe = _get_ffmpeg_exe()
     work_dir = os.path.dirname(filepath)
     base_no_ext = os.path.splitext(filepath)[0]
     tmp_out = base_no_ext + "_ioscompat.mp4"
@@ -884,7 +902,11 @@ def run_phone_download_worker(job_id, url, quality, options=None):
 
     is_yt = ("youtube.com" in u_low or "youtu.be" in u_low)
     if is_yt:
-        yt_clients = "youtube:player_client=android_vr,ios,default" if (IS_IOS_ON_DEVICE or not deno_exe) else "youtube:player_client=default,android_vr"
+        yt_clients = (
+            "youtube:player_client=visionos,android_vr,ios,default"
+            if (IS_IOS_ON_DEVICE or not deno_exe)
+            else "youtube:player_client=default,visionos,android_vr"
+        )
         base_flags.extend(["--extractor-args", yt_clients])
         if deno_exe:
             base_flags.extend(["--js-runtimes", f"deno:{deno_exe}"])
@@ -1070,7 +1092,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                     skip_next = True
                     continue
                 if tok.startswith("youtube:player_client="):
-                    fallback_cmd.append("youtube:player_client=android_vr")
+                    fallback_cmd.append("youtube:player_client=visionos,android_vr,ios")
                 else:
                     fallback_cmd.append(tok)
             if _has_curl_cffi():
@@ -1654,7 +1676,11 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 if cookies_file:
                     cmd.extend(["--cookies", cookies_file])
                 if "youtube.com" in u_low or "youtu.be" in u_low:
-                    yt_clients = "youtube:player_client=android_vr,ios,default" if (IS_IOS_ON_DEVICE or not deno_exe) else "youtube:player_client=android_vr,default"
+                    yt_clients = (
+                        "youtube:player_client=visionos,android_vr,ios,default"
+                        if (IS_IOS_ON_DEVICE or not deno_exe)
+                        else "youtube:player_client=default,visionos,android_vr"
+                    )
                     cmd.extend(["--extractor-args", yt_clients])
                     if deno_exe:
                         cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])

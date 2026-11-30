@@ -1,5 +1,5 @@
 """
-VU DOWNLOADER FINAL v4.3 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v4.4 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay 100% doc lap bang chinh mang 4G/Wi-Fi cua iPhone 12 — KHONG CAN BAT PC!
 
 Che do khuyên dung cho video dai 20-60 phut (khong lo iOS treo nen):
@@ -43,11 +43,22 @@ def _read_clipboard_url():
     return ""
 
 
-def _ensure_ytdlp():
-    if importlib.util.find_spec("yt_dlp") is not None:
-        return
-    print("Lan dau chay: dang tu dong cai yt-dlp[default] cho iPhone...")
-    subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"], check=False)
+def _ensure_ytdlp(force_upgrade=False):
+    need_install = force_upgrade or (importlib.util.find_spec("yt_dlp") is None)
+    ver_str = ""
+    if not need_install:
+        try:
+            import yt_dlp.version as ydv
+            ver_str = getattr(ydv, "__version__", "") or ""
+            parts = tuple(int(x) for x in ver_str.split(".")[:3] if x.isdigit())
+            # Can nightly >= 2026.11.24 (co visionos client mo khoa 4K/2K khong can Deno tren iPhone)
+            if len(parts) < 3 or parts < (2026, 11, 24):
+                need_install = True
+        except Exception:
+            need_install = True
+    if need_install:
+        print(f"Dang cai/nang cap yt-dlp nightly moi nhat cho 4K/2K (hien tai: {ver_str or 'chua co'})...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "--pre", "yt-dlp[default]"], check=False)
 
 
 def _sync_pwa_bundle(force=False):
@@ -128,9 +139,9 @@ def run_cli():
     vu_srv = _load_server_engine()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v4.3 — iPhone 12 (a-Shell)")
+    print("  VU DOWNLOADER FINAL v4.4 — iPhone 12 (a-Shell)")
     print("  Mang 4G/Wi-Fi iPhone · Khong lo iOS treo nen")
-    print("  1080p/4K · Song ngu Viet+Anh · Da Sub · No-Overlap")
+    print("  4K/2K/1080p · Song ngu Viet+Anh · Da Sub · No-Overlap")
     print("=" * 52)
 
     while True:
@@ -225,7 +236,10 @@ def run_cli():
             if j.get("sub_filename"):
                 print(f"  Sub:  {j.get('sub_filename')}")
             print("  Vi tri: Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
-            print("  Chuyen giong/sub: Mo video -> Cham 💬 hoac ⋯ goc duoi phai.")
+            if (j.get("video_codec") or "").lower() in ("vp9", "av1", "av01"):
+                print("  Luu y 4K/2K: neu trinh phat mac dinh chi co tieng, mo bang VLC / Outplayer de xem full 4K net + chon sub/giong!")
+            else:
+                print("  Chuyen giong/sub: Mo video -> Cham 💬 hoac ⋯ goc duoi phai.")
             print("=" * 52)
         else:
             print(f"\n[LOI]: {j.get('error') or 'Khong tai duoc video nay'}")
@@ -245,7 +259,7 @@ def run_web():
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v4.3 — Web UI tren iPhone 12")
+    print("  VU DOWNLOADER FINAL v4.4 — Web UI tren iPhone 12")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)
@@ -258,6 +272,7 @@ if __name__ == "__main__":
         print((__doc__ or "").strip())
     elif "--update" in sys.argv and "--web" not in sys.argv:
         _sync_pwa_bundle(force=True)
+        _ensure_ytdlp(force_upgrade=True)
         print("Da cap nhat phien ban moi nhat!")
     elif "--web" in sys.argv:
         run_web()
