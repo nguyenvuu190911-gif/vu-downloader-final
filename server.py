@@ -670,11 +670,16 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
     ffmpeg_exe = _get_ffmpeg_exe()
     v_codec, a_codec, w_px, h_px, duration_sec = _probe_media_info(filepath)
     audio_streams = _probe_audio_streams(filepath)
-    caps = _detect_hw_encoders(ffmpeg_exe)
-    is_uhd = ((w_px or 0) * (h_px or 0)) > (1920 * 1080 * 1.15)
-    no_hw_uhd_enc = (caps["hevc"] is None) and (caps["h264"] == "libx264")
-    # Never CPU-transcode 2K/4K/8K on iPhone or Cloud Free (would take hours / OOM): fast stream-copy VP9/AV1 into MP4!
-    uhd_fast_remux = is_uhd and no_hw_uhd_enc and (IS_IOS_ON_DEVICE or CLOUD_MODE) and v_codec in ("vp9", "av1", "av01")
+    # On iOS a-Shell: NEVER CPU-decode 4K/2K VP9/AV1 to re-encode (takes 30-120 min on phone!).
+    # Always instant 0s stream-copy (-c:v copy) into MP4 keeping full 4K + dual-audio + multi-sub!
+    ios_instant_copy = IS_IOS_ON_DEVICE and v_codec in ("", "h264", "hevc", "hevc_retag", "vp9", "av1", "av01")
+    if ios_instant_copy:
+        uhd_fast_remux = True
+    else:
+        caps = _detect_hw_encoders(ffmpeg_exe)
+        is_uhd = ((w_px or 0) * (h_px or 0)) > (1920 * 1080 * 1.15)
+        no_hw_uhd_enc = (caps["hevc"] is None) and (caps["h264"] == "libx264")
+        uhd_fast_remux = CLOUD_MODE and is_uhd and no_hw_uhd_enc and v_codec in ("vp9", "av1", "av01")
     v_ok = v_codec in ("h264", "hevc") or uhd_fast_remux
     v_copy = v_codec in ("h264", "hevc", "hevc_retag") or uhd_fast_remux
     a_ok = (len(audio_streams) == 0) or all(s["codec"] in ("aac", "alac", "mp3") for s in audio_streams)
@@ -702,12 +707,14 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
 
     if job:
         job["status"] = "converting"
-        job["progress"] = "Đang tối ưu chuẩn iPhone 12..."
+        job["speed"] = ""
+        job["eta"] = ""
+        job["progress"] = "Đang đóng gói MP4 siêu tốc (0s chuyển mã)..." if v_copy else "Đang chuyển mã GPU siêu tốc..."
 
     def _build_ff_cmd(use_zero_copy=False):
-        caps = _detect_hw_encoders(ffmpeg_exe)
         hw_in = []
         if not v_copy and not CLOUD_MODE and sys.platform == "win32":
+            caps = _detect_hw_encoders(ffmpeg_exe)
             if use_zero_copy and caps["hwaccel"] == "d3d11va":
                 hw_in = ["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"]
             elif use_zero_copy and caps["hwaccel"] == "cuda":
@@ -771,8 +778,12 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
 
     try:
         label = "Đang đóng gói MP4 siêu tốc" if v_copy else "Đang chuyển mã GPU siêu tốc"
-        caps = _detect_hw_encoders(ffmpeg_exe)
-        can_zero_copy = (not v_copy) and (not CLOUD_MODE) and (sys.platform == "win32") and bool(caps["hwaccel"])
+        can_zero_copy = (
+            (not v_copy)
+            and (not CLOUD_MODE)
+            and (sys.platform == "win32")
+            and bool(_detect_hw_encoders(ffmpeg_exe)["hwaccel"])
+        )
         rc = _run_ffmpeg_with_progress(_build_ff_cmd(use_zero_copy=can_zero_copy), work_dir, duration_sec, job, label)
 
         # Fallback if 10-bit HDR / exotic pixel surface rejected zero-copy D3D11 surface binding
@@ -812,6 +823,8 @@ def _parse_ytdlp_progress(line, job):
             job["eta"] = eta.group(1)
     elif "[Merger]" in line or "[ExtractAudio]" in line or "[EmbedSubtitle]" in line:
         job["status"] = "converting"
+        job["speed"] = ""
+        job["eta"] = ""
         job["progress"] = "Đang đóng gói chuẩn iPhone..."
 
 

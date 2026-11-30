@@ -1,5 +1,5 @@
 """
-VU DOWNLOADER FINAL v4.5 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v4.6 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay 100% doc lap bang chinh mang 4G/Wi-Fi cua iPhone 12 — KHONG CAN BAT PC!
 
 Che do khuyên dung cho video dai 20-60 phut (khong lo iOS treo nen):
@@ -152,13 +152,25 @@ def _prompt_custom_options():
     }
 
 
+def _cleanup_stale_temps():
+    try:
+        for fn in os.listdir(OUT_DIR):
+            if fn.startswith("vu_") and (fn.endswith(".part") or fn.endswith("_ioscompat.mp4") or fn.endswith(".mkv") or fn.endswith(".ytdl")):
+                fp = os.path.join(OUT_DIR, fn)
+                if os.path.isfile(fp):
+                    os.remove(fp)
+    except Exception:
+        pass
+
+
 def run_cli():
     eng_ver = _ensure_ytdlp()
+    _cleanup_stale_temps()
     vu_srv = _load_server_engine()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v4.5 — iPhone 12 (a-Shell)")
-    print(f"  Engine: yt-dlp {eng_ver} (4K/2K Ready)")
+    print("  VU DOWNLOADER FINAL v4.6 — iPhone 12 (a-Shell)")
+    print(f"  Engine: yt-dlp {eng_ver} (4K/2K Instant 0s Remux)")
     print("  Mang 4G/Wi-Fi iPhone · Khong lo iOS treo nen")
     print("  4K/2K/1080p · Song ngu Viet+Anh · Da Sub · No-Overlap")
     print("=" * 52)
@@ -237,7 +249,9 @@ def run_cli():
         last_line = ""
         while worker.is_alive():
             j = vu_srv.JOBS.get(job_id, {})
-            line = f"  [{time.time() - t0:5.1f}s] {j.get('status', '...')} · {j.get('progress', '')} {j.get('speed', '')}".strip()
+            st = j.get("status", "...")
+            spd = j.get("speed", "") if st == "downloading" else ""
+            line = f"  [{time.time() - t0:5.1f}s] {st} · {j.get('progress', '')} {spd}".strip()
             if line != last_line:
                 print(line, flush=True)
                 last_line = line
@@ -278,7 +292,7 @@ def run_web():
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v4.5 — Web UI tren iPhone 12")
+    print("  VU DOWNLOADER FINAL v4.6 — Web UI tren iPhone 12")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)
