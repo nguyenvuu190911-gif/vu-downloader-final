@@ -33,7 +33,9 @@ IS_WINDOWS = (sys.platform == "win32")
 IS_IOS_ON_DEVICE = (os.environ.get("VU_IOS_ON_DEVICE") == "1") or (
     not IS_WINDOWS and ("a-shell" in os.path.expanduser("~").lower() or os.path.isdir(os.path.expanduser("~/Documents/VuDownloads")))
 )
-CLOUD_MODE = (not IS_WINDOWS) or bool(os.environ.get("PORT")) or bool(os.environ.get("SPACE_ID"))
+CLOUD_MODE = (not IS_IOS_ON_DEVICE) and (
+    (not IS_WINDOWS) or bool(os.environ.get("PORT")) or bool(os.environ.get("SPACE_ID"))
+)
 PWA_PORT = int(os.environ.get("PORT", 7788))
 PWA_HTTPS_PORT = 7789
 BRIDGE_PORTS = [6886, 6887, 6888]
@@ -128,6 +130,10 @@ def _find_ytdlp_exe():
 
 
 def _ytdlp_cmd():
+    if IS_IOS_ON_DEVICE:
+        ios_nightly = os.path.join(PWA_DIR, "yt-dlp")
+        if os.path.isfile(ios_nightly):
+            return [sys.executable, ios_nightly]
     p = shutil.which("yt-dlp")
     if p and not IS_IOS_ON_DEVICE:
         return [p]

@@ -1,5 +1,5 @@
 """
-VU DOWNLOADER FINAL v4.4 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v4.5 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay 100% doc lap bang chinh mang 4G/Wi-Fi cua iPhone 12 — KHONG CAN BAT PC!
 
 Che do khuyên dung cho video dai 20-60 phut (khong lo iOS treo nen):
@@ -43,22 +43,40 @@ def _read_clipboard_url():
     return ""
 
 
+NIGHTLY_ZIP_URL = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp"
+YTDLP_ZIP_PATH = os.path.join(PWA_DIR, "yt-dlp")
+
+
+def _read_zipapp_version(path):
+    try:
+        import zipfile
+        with zipfile.ZipFile(path) as zf:
+            txt = zf.read("yt_dlp/version.py").decode("utf-8", errors="ignore")
+            m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", txt)
+            return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
 def _ensure_ytdlp(force_upgrade=False):
-    need_install = force_upgrade or (importlib.util.find_spec("yt_dlp") is None)
-    ver_str = ""
-    if not need_install:
-        try:
-            import yt_dlp.version as ydv
-            ver_str = getattr(ydv, "__version__", "") or ""
-            parts = tuple(int(x) for x in ver_str.split(".")[:3] if x.isdigit())
-            # Can nightly >= 2026.11.24 (co visionos client mo khoa 4K/2K khong can Deno tren iPhone)
-            if len(parts) < 3 or parts < (2026, 11, 24):
-                need_install = True
-        except Exception:
-            need_install = True
-    if need_install:
-        print(f"Dang cai/nang cap yt-dlp nightly moi nhat cho 4K/2K (hien tai: {ver_str or 'chua co'})...")
-        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "--pre", "yt-dlp[default]"], check=False)
+    cur_ver = _read_zipapp_version(YTDLP_ZIP_PATH) if os.path.isfile(YTDLP_ZIP_PATH) else ""
+    parts = tuple(int(x) for x in cur_ver.split(".")[:3] if x.isdigit())
+    need_zip = force_upgrade or (not cur_ver) or (len(parts) < 3) or (parts < (2026, 11, 24))
+    if need_zip:
+        print(f"Dang tai/cap nhat yt-dlp nightly cho 4K/2K (hien tai: {cur_ver or 'chua co'})...")
+        tmp_zip = YTDLP_ZIP_PATH + ".tmp"
+        r = subprocess.run(["curl", "-fsSL", NIGHTLY_ZIP_URL, "-o", tmp_zip], check=False)
+        if r.returncode == 0 and os.path.isfile(tmp_zip) and os.path.getsize(tmp_zip) > 1000000:
+            os.replace(tmp_zip, YTDLP_ZIP_PATH)
+            cur_ver = _read_zipapp_version(YTDLP_ZIP_PATH)
+        elif os.path.exists(tmp_zip):
+            try:
+                os.remove(tmp_zip)
+            except Exception:
+                pass
+    if not os.path.isfile(YTDLP_ZIP_PATH) and importlib.util.find_spec("yt_dlp") is None:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"], check=False)
+    return cur_ver or "site-packages"
 
 
 def _sync_pwa_bundle(force=False):
@@ -135,11 +153,12 @@ def _prompt_custom_options():
 
 
 def run_cli():
-    _ensure_ytdlp()
+    eng_ver = _ensure_ytdlp()
     vu_srv = _load_server_engine()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v4.4 — iPhone 12 (a-Shell)")
+    print("  VU DOWNLOADER FINAL v4.5 — iPhone 12 (a-Shell)")
+    print(f"  Engine: yt-dlp {eng_ver} (4K/2K Ready)")
     print("  Mang 4G/Wi-Fi iPhone · Khong lo iOS treo nen")
     print("  4K/2K/1080p · Song ngu Viet+Anh · Da Sub · No-Overlap")
     print("=" * 52)
@@ -259,7 +278,7 @@ def run_web():
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v4.4 — Web UI tren iPhone 12")
+    print("  VU DOWNLOADER FINAL v4.5 — Web UI tren iPhone 12")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)
