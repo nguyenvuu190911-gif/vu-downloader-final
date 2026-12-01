@@ -1026,11 +1026,13 @@ def run_phone_download_worker(job_id, url, quality, options=None):
     if "douyin.com" in u_low or "iesdouyin.com" in u_low:
         base_flags.extend(["--referer", "https://www.douyin.com/"])
 
+    is_yt = ("youtube.com" in u_low or "youtu.be" in u_low)
     cookies_file = _get_valid_cookies_file()
-    if cookies_file:
+    # On iPhone 12 (residential 4G/Wi-Fi IP), visionos extracts 4K/2K + dual-audio WITHOUT needing YouTube cookies!
+    # Skipping cookies on Attempt 1 avoids stale-cookie errors; fallback retries with cookies if needed (age-restricted).
+    if cookies_file and not (IS_IOS_ON_DEVICE and is_yt):
         base_flags.extend(["--cookies", cookies_file])
 
-    is_yt = ("youtube.com" in u_low or "youtu.be" in u_low)
     if is_yt:
         yt_clients = (
             "youtube:player_client=visionos,android_vr,ios,default"
@@ -1220,6 +1222,8 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                     fallback_cmd.append(tok)
             if _has_curl_cffi():
                 fallback_cmd.extend(["--impersonate", "chrome"])
+            if IS_IOS_ON_DEVICE and cookies_file and "--cookies" not in fallback_cmd:
+                fallback_cmd.extend(["--cookies", cookies_file])
             fallback_cmd.append(url)
             _rc2, err2 = _run_ytdlp_stream(fallback_cmd, job)
             if err2:
@@ -1366,6 +1370,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             job["progress"] = "100%"
             job["filename"] = fname
             job["file_size"] = os.path.getsize(actual_path) if os.path.isfile(actual_path) else 0
+            job["duration_sec"] = round(_dur or 0, 1)
             job["video_width"] = w_px
             job["video_height"] = h_px
             job["video_resolution"] = f"{w_px}×{h_px}" if (w_px and h_px) else (f"{h_px}p" if h_px else "")

@@ -1,9 +1,12 @@
 """
-VU DOWNLOADER FINAL v4.6 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v4.8 — iPhone 12 On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay 100% doc lap bang chinh mang 4G/Wi-Fi cua iPhone 12 — KHONG CAN BAT PC!
 
 Che do khuyên dung cho video dai 20-60 phut (khong lo iOS treo nen):
     python vu_ios.py
+
+Giu video goc neu muon dung trinh phat ho tro VP9/AV1:
+    python vu_ios.py --original-video
 
 Che do Web giao dien giong App (http://127.0.0.1:7788/):
     python vu_ios.py --web
@@ -152,25 +155,15 @@ def _prompt_custom_options():
     }
 
 
-def _cleanup_stale_temps():
-    try:
-        for fn in os.listdir(OUT_DIR):
-            if fn.startswith("vu_") and (fn.endswith(".part") or fn.endswith("_ioscompat.mp4") or fn.endswith(".mkv") or fn.endswith(".ytdl")):
-                fp = os.path.join(OUT_DIR, fn)
-                if os.path.isfile(fp):
-                    os.remove(fp)
-    except Exception:
-        pass
-
-
 def run_cli():
     eng_ver = _ensure_ytdlp()
-    _cleanup_stale_temps()
+    original_video = "--original-video" in sys.argv
     vu_srv = _load_server_engine()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v4.6 — iPhone 12 (a-Shell)")
-    print(f"  Engine: yt-dlp {eng_ver} (4K/2K Instant 0s Remux)")
+    print("  VU DOWNLOADER FINAL v4.8 — iPhone 12 (a-Shell)")
+    print(f"  Engine: yt-dlp {eng_ver}")
+    print("  Video goc cho VLC / Outplayer" if original_video else "  MP4 cho Tep va Kho Anh (H.264 / HEVC)")
     print("  Mang 4G/Wi-Fi iPhone · Khong lo iOS treo nen")
     print("  4K/2K/1080p · Song ngu Viet+Anh · Da Sub · No-Overlap")
     print("=" * 52)
@@ -198,8 +191,8 @@ def run_cli():
             continue
 
         print("\nChon che do nhanh:")
-        print("  [1] 1080p FHD Sieu toc (0s chuyen ma, 2 tieng Viet+Goc + Sub vi,en) [Mac dinh]")
-        print("  [2] Toi da (4K/2K + 2 tieng Viet+Goc + Sub vi,en)")
+        print("  [1] 1080p FHD (2 tieng Viet+Goc + Sub vi,en) [Mac dinh]")
+        print("  [2] " + ("Toi da theo nguon" if original_video else "Toi da cho iPhone (den 4K)") + " + 2 tieng + Sub vi,en")
         print("  [3] Tuy chinh chi tiet (MP3 / FLAC / Chi Sub / Chon ngon ngu)")
         mode_c = input("Nhap so (mac dinh 1): ").strip() or "1"
 
@@ -226,6 +219,7 @@ def run_cli():
                 "auto_subs": True,
             }
 
+        options["original_video"] = original_video
         job_id = str(uuid.uuid4())[:8]
         vu_srv.JOBS[job_id] = {
             "id": job_id,
@@ -262,17 +256,24 @@ def run_cli():
         if j.get("status") == "done":
             mb = round((j.get("file_size") or 0) / (1024 * 1024), 1)
             print("\n" + "=" * 52)
-            print(f"XONG TRONG {dt:.1f}s!")
+            result = "DA TAI BAN GOC" if j.get("photos_compatible") is False else "XONG"
+            print(f"{result} TRONG {dt:.1f}s!")
             print(f"  File: {j.get('filename')} ({mb} MB)")
             if j.get("video_resolution"):
                 print(f"  Chuan: {j.get('video_resolution')} | {j.get('video_codec')}/{j.get('audio_codec')}")
             if j.get("sub_filename"):
                 print(f"  Sub:  {j.get('sub_filename')}")
             print("  Vi tri: Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
-            if (j.get("video_codec") or "").lower() in ("vp9", "av1", "av01"):
-                print("  Luu y 4K/2K: neu trinh phat mac dinh chi co tieng, mo bang VLC / Outplayer de xem full 4K net + chon sub/giong!")
-            else:
-                print("  Chuyen giong/sub: Mo video -> Cham 💬 hoac ⋯ goc duoi phai.")
+            if j.get("photos_compatible") is True:
+                print("  Kho Anh: Mo Tep -> Chia se -> Luu video.")
+                if j.get("original_filename"):
+                    print(f"  Ban goc {j.get('original_resolution')}: {j['original_filename']}")
+            elif j.get("photos_compatible") is False:
+                print("  Chua tao duoc ban tuong thich Kho Anh. Ban goc da duoc giu trong Tep.")
+                for error in j.get("conversion_errors", []):
+                    print(f"  FFmpeg: {error}")
+            elif (j.get("video_codec") or "").lower() in ("vp9", "av1", "av01"):
+                print("  Mo ban goc bang trinh phat ho tro VP9/AV1, vi du VLC / Outplayer.")
             print("=" * 52)
         else:
             print(f"\n[LOI]: {j.get('error') or 'Khong tai duoc video nay'}")
@@ -286,13 +287,98 @@ def _open_safari_soon():
         pass
 
 
+def run_auto(raw_arg=""):
+    """1-cham tu dong (App (3) -> Apple Shortcut 'VU 4K iPhone'): khong hoi lai, khong can cookies, 0s remux."""
+    eng_ver = _ensure_ytdlp()
+    _cleanup_stale_temps()
+    vu_srv = _load_server_engine()
+
+    parts = [p.strip() for p in (raw_arg or "").split("|")] if raw_arg else []
+    url = _clean_url(parts[0]) if (parts and parts[0]) else _read_clipboard_url()
+    if not url or not url.startswith("http"):
+        print("Khong tim thay link hop le tu App (3) hoac Clipboard!")
+        return
+
+    quality = (parts[1] if len(parts) > 1 and parts[1] else "max").lower()
+    audio_mode = (parts[2] if len(parts) > 2 and parts[2] else "dual").lower()
+    sub_mode = (parts[3] if len(parts) > 3 and parts[3] else "embed").lower()
+    sub_langs = (parts[4] if len(parts) > 4 and parts[4] else "vi,en")
+
+    options = {
+        "dual_audio": (audio_mode == "dual"),
+        "audio_mode": audio_mode,
+        "sub_mode": sub_mode,
+        "sub_langs": sub_langs,
+        "sub_format": "srt",
+        "auto_subs": True,
+        "native_video": False,
+    }
+
+    print("=" * 52)
+    print("  VU DOWNLOADER FINAL v4.9 — iPhone 12 AUTO 4K")
+    print(f"  Engine: yt-dlp {eng_ver} · Khong can PC/Cookies")
+    print(f"  Link: {url[:68]}")
+    print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs}) | 0s remux")
+    print("=" * 52)
+
+    job_id = str(uuid.uuid4())[:8]
+    vu_srv.JOBS[job_id] = {
+        "id": job_id,
+        "url": url,
+        "quality": quality,
+        "options": options,
+        "status": "queued",
+        "progress": "0%",
+        "created_at": time.time(),
+    }
+    t0 = time.time()
+    worker = threading.Thread(
+        target=vu_srv.run_phone_download_worker,
+        args=(job_id, url, quality, options),
+        daemon=True,
+    )
+    worker.start()
+
+    last_line = ""
+    while worker.is_alive():
+        j = vu_srv.JOBS.get(job_id, {})
+        st = j.get("status", "...")
+        spd = j.get("speed", "") if st == "downloading" else ""
+        line = f"  [{time.time() - t0:5.1f}s] {st} · {j.get('progress', '')} {spd}".strip()
+        if line != last_line:
+            print(line, flush=True)
+            last_line = line
+        time.sleep(1.0)
+
+    j = vu_srv.JOBS.get(job_id, {})
+    dt = time.time() - t0
+    if j.get("status") == "done":
+        mb = round((j.get("file_size") or 0) / (1024 * 1024), 1)
+        dur = j.get("duration_sec") or 0
+        print("\n" + "=" * 52)
+        print(f"XONG TRONG {dt:.1f}s!")
+        print(f"  File: {j.get('filename')} ({mb} MB)")
+        if j.get("video_resolution"):
+            print(f"  Chuan: {j.get('video_resolution')} | {j.get('video_codec')}/{j.get('audio_codec')}")
+        if j.get("sub_filename"):
+            print(f"  Sub:  {j.get('sub_filename')}")
+        print("  Vi tri: Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
+        if dur > 900:
+            print(f"  Video dai ({int(dur // 60)} phut > 15 phut): Da luu ban BEST QUALITY trong Tep -> Cham Chia se -> Luu video (hoac mo bang VLC/Outplayer neu 4K VP9).")
+        else:
+            print("  Mo Tep -> Chia se -> Luu video ve Kho Anh (hoac mo VLC/Outplayer neu 4K VP9).")
+        print("=" * 52)
+    else:
+        print(f"\n[LOI]: {j.get('error') or 'Khong tai duoc video nay'}")
+
+
 def run_web():
     _ensure_ytdlp()
     srv_path = _sync_pwa_bundle(force=("--update" in sys.argv))
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v4.6 — Web UI tren iPhone 12")
+    print("  VU DOWNLOADER FINAL v4.9 — Web UI tren iPhone 12")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)
@@ -303,6 +389,10 @@ def run_web():
 if __name__ == "__main__":
     if "-h" in sys.argv or "--help" in sys.argv:
         print((__doc__ or "").strip())
+    elif "--auto" in sys.argv:
+        idx = sys.argv.index("--auto")
+        arg_val = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""
+        run_auto(arg_val)
     elif "--update" in sys.argv and "--web" not in sys.argv:
         _sync_pwa_bundle(force=True)
         _ensure_ytdlp(force_upgrade=True)

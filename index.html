@@ -1058,16 +1058,28 @@ let selectedSubFormat = "srt";
 let activeJobId = null;
 let pollTimer = null;
 let preBufferAbort = null;
+const LOCAL_IOS_ORIGIN = "http://127.0.0.1:7788";
 let isCloudMode = window.location.hostname.endsWith(".onrender.com") || window.location.hostname.endsWith(".hf.space");
+let iosEngineReachable = false;
 let pcTurboReachable = false;
 let usePcTurbo = false;
 let hasInitialPing = false;
 
 function apiBase() {
+  if (iosEngineReachable) return LOCAL_IOS_ORIGIN;
   return (usePcTurbo && pcTurboReachable) ? LOCAL_PC_ORIGIN : "";
 }
 function apiUrl(p) {
   return apiBase() + p;
+}
+
+function launchIphoneYouTube4K(rawUrl, quality, audioMode, subMode, subLangs) {
+  const clean = (rawUrl || "").trim();
+  if (!clean) return;
+  try { navigator.clipboard?.writeText(clean).catch(() => {}); } catch (e) {}
+  const pack = [clean, quality || "max", audioMode || "dual", subMode || "embed", subLangs || "vi,en"].join("|");
+  showToast("⚡ Đang chuyển sang mạng iPhone 12 tải YouTube 4K (0s remux)...", "📱", 4500);
+  window.location.href = `shortcuts://run-shortcut?name=${encodeURIComponent("VU 4K iPhone")}&input=text&text=${encodeURIComponent(pack)}`;
 }
 
 function haptic(ms = 12) {
@@ -1384,6 +1396,22 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
 
   const useQuality = overrideQuality || selectedQuality;
   const useSubMode = overrideSubMode || selectedSubMode;
+  const isYtLink = /youtube\.com|youtu\.be/i.test(url);
+
+  // When PC is OFF and running on Render Cloud, offer instant 1-tap iPhone 12 network handoff for YouTube 4K!
+  let oldBtn = $("#btnIosYtHandoff");
+  if (oldBtn) oldBtn.remove();
+  if (isYtLink && isCloudMode && !usePcTurbo && !iosEngineReachable) {
+    const hBtn = document.createElement("button");
+    hBtn.id = "btnIosYtHandoff";
+    hBtn.type = "button";
+    hBtn.className = "btn-res-primary";
+    hBtn.style.marginTop = "10px";
+    hBtn.style.width = "100%";
+    hBtn.innerHTML = "<span>⚡</span> TẢI YOUTUBE 4K BẰNG MẠNG IPHONE 12 (KHÔNG CẦN PC/COOKIES)";
+    hBtn.onclick = () => launchIphoneYouTube4K(url, useQuality, selectedAudioMode, useSubMode, $("#subLangsInput").value.trim() || "vi,en");
+    box.appendChild(hBtn);
+  }
 
   box.style.display = "block";
   pStatus.textContent = (useSubMode === "only" || useQuality === "sub")
@@ -1486,7 +1514,8 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
 
           const isStandalone = (window.navigator.standalone === true) || window.matchMedia("(display-mode: standalone)").matches;
           const canShareEnv = window.isSecureContext && navigator.share && navigator.canShare;
-          const withinMemLimit = !jdata.file_size || jdata.file_size <= 262144000;
+          const isLongVideo = (jdata.duration_sec && jdata.duration_sec > 900) || (jdata.file_size && jdata.file_size > 262144000);
+          const withinMemLimit = !isLongVideo;
 
           if (isSub) {
             $("#resultBadge").textContent = "📝 FILE PHỤ ĐỀ";
@@ -1522,7 +1551,15 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
             btnSafari.href = fullViewUrl;
             guideBox.style.display = "block";
 
-            if ((destination === "camera_roll" || isStandalone) && canShareEnv && withinMemLimit) {
+            if (jdata.photos_compatible === false) {
+              vidBox.style.display = "none";
+              resVid.removeAttribute("src");
+              btnSafari.style.display = "none";
+              btnWebShare.style.display = "none";
+              guideBox.style.display = "none";
+              btnFiles.className = "btn-res-primary";
+              btnFiles.innerHTML = "<span>📂</span> Lưu bản gốc về Tệp";
+            } else if ((destination === "camera_roll" || isStandalone) && canShareEnv && withinMemLimit) {
               btnFiles.className = "btn-res-secondary";
               btnFiles.innerHTML = "<span>📂</span> Tải ngay về Ứng dụng Tệp (Files)";
               $("#crStep1").innerHTML = '1. Bấm nút xanh <b>"LƯU VÀO KHO ẢNH"</b> để mở bảng chia sẻ iPhone ngay trong App.';
@@ -1531,16 +1568,26 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
             } else {
               btnWebShare.style.display = "none";
               const mbSize = jdata.file_size ? ` (${(jdata.file_size / 1048576).toFixed(0)} MB)` : "";
+              const minTag = (jdata.duration_sec && jdata.duration_sec > 900) ? ` · ${Math.round(jdata.duration_sec / 60)} phút` : "";
+              const isLocalIos = iosEngineReachable || window.location.hostname === "127.0.0.1";
               btnFiles.className = "btn-res-primary";
-              btnFiles.innerHTML = `<span>💾</span> TẢI STREAM VỀ TỆP${mbSize} (KHÔNG GIỚI HẠN)`;
-              $("#crStep1").innerHTML = `1. Video dung lượng lớn${mbSize}: Bấm nút xanh <b>"TẢI STREAM VỀ TỆP"</b> để lưu thẳng xuống máy không tràn RAM.`;
-              $("#crStep2").innerHTML = '2. Vào app <b>Tệp ➔ Tải về</b> ➔ chạm video ➔ bấm <b>Chia sẻ ⬆️ ➔ Lưu video</b> để đưa vào Kho Ảnh!';
+              btnFiles.innerHTML = isLocalIos
+                ? `<span>✅</span> ĐÃ LƯU VÀO TỆP (a-Shell/VuDownloads)${mbSize}`
+                : `<span>💾</span> TẢI STREAM VỀ TỆP${mbSize} (BEST QUALITY)`;
+              $("#crStep1").innerHTML = isLocalIos
+                ? `1. Video dài${minTag}${mbSize} (<b>BEST QUALITY</b>) đã lưu thẳng trong <b>Tệp ➔ Trên iPhone ➔ a-Shell ➔ VuDownloads</b>.`
+                : `1. Video dài${minTag}${mbSize} (<b>BEST QUALITY</b>): Bấm nút xanh <b>"TẢI STREAM VỀ TỆP"</b> để lưu siêu nhanh về máy không tràn RAM.`;
+              $("#crStep2").innerHTML = '2. Mở app <b>Tệp</b> ➔ chạm video ➔ bấm <b>Chia sẻ ⬆️ ➔ Lưu video</b> để đưa vào Kho Ảnh (hoặc mở <b>VLC/Outplayer</b> nếu là 4K VP9)!';
             }
 
             if (destination === "files" && (!isStandalone || !withinMemLimit)) {
               triggerCleanFileDownload(fullFileUrl, fname);
             }
-            showToast(qBadge ? `🎉 Xong (${qBadge})!` : "🎉 Tải hoàn tất!", "✨", 3500);
+            if (jdata.photos_compatible === false) {
+              showToast("Đã giữ bản gốc. Chưa chuyển được sang định dạng Kho Ảnh.", "⚠️", 5500);
+            } else {
+              showToast(qBadge ? `🎉 Xong (${qBadge})!` : "🎉 Tải hoàn tất!", "✨", 3500);
+            }
           }
 
           resCard.style.display = "flex";
@@ -1600,6 +1647,20 @@ btnDownloadPC.onclick = async () => {
   }
 };
 
+async function probeIosEngine() {
+  if (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
+    iosEngineReachable = false;
+    return;
+  }
+  try {
+    const r = await fetch(`${LOCAL_IOS_ORIGIN}/api/ping`, { signal: AbortSignal.timeout(1200) });
+    const d = await r.json();
+    iosEngineReachable = !!(d && d.status === "ok" && d.ios_on_device);
+  } catch (e) {
+    iosEngineReachable = false;
+  }
+}
+
 async function probePcTurbo() {
   if (window.location.hostname === "DESKTOP-HP71OCG.local") {
     pcTurboReachable = false;
@@ -1617,32 +1678,33 @@ async function probePcTurbo() {
 async function checkServerStatus(probePc = false) {
   const badge = $("#statusBadge");
   const txt = $("#statusText");
-  if (isCloudMode && !hasInitialPing && !usePcTurbo) {
+  if (isCloudMode && !hasInitialPing && !usePcTurbo && !iosEngineReachable) {
     badge.style.color = "var(--accent-amber)";
     badge.style.borderColor = "rgba(245, 158, 11, 0.4)";
     badge.style.background = "rgba(245, 158, 11, 0.12)";
     txt.textContent = "Đánh thức Cloud...";
   }
   try {
-    if (probePc) await probePcTurbo();
-    const res = await fetch(apiUrl("/api/ping"), { signal: AbortSignal.timeout(isCloudMode && !usePcTurbo ? 65000 : 5000) });
+    await probeIosEngine();
+    if (probePc && !iosEngineReachable) await probePcTurbo();
+    const res = await fetch(apiUrl("/api/ping"), { signal: AbortSignal.timeout(isCloudMode && !usePcTurbo && !iosEngineReachable ? 65000 : 5000) });
     const data = await res.json();
     hasInitialPing = true;
     badge.style.color = "var(--primary)";
     badge.style.borderColor = "rgba(32, 215, 117, 0.3)";
     badge.style.background = "rgba(32, 215, 117, 0.12)";
 
-    if (usePcTurbo && pcTurboReachable) {
+    if (iosEngineReachable || data.ios_on_device) {
+      txt.textContent = "iPhone 12 4K OK";
+      $("#brandSub").textContent = "📱 Chạy bằng chính mạng iPhone 12 (YouTube 4K · Không cần PC/Cookies)";
+    } else if (usePcTurbo && pcTurboReachable) {
       txt.textContent = "PC Turbo OK";
       $("#brandSub").textContent = "⚡ Chạy qua PC Wi-Fi 16 Luồng (YouTube 4K OK)";
-    } else if (data.ios_on_device) {
-      txt.textContent = "iPhone 4G/Wi-Fi OK";
-      $("#brandSub").textContent = "📱 Chạy bằng chính mạng iPhone (Lưu thẳng Tệp/VuDownloads)";
     } else if (data.cloud_mode) {
       txt.textContent = pcTurboReachable ? "Cloud + PC OK" : "Cloud 24/7 OK";
       $("#brandSub").textContent = pcTurboReachable
         ? "☁️ Cloud 24/7 (Bấm badge để bật PC Turbo)"
-        : "☁️ Chạy độc lập 24/7 (Không cần PC)";
+        : "☁️ Cloud 24/7 (IG/TikTok/FB Max · YouTube 4K 1 chạm qua iPhone)";
     } else {
       txt.textContent = data.bridge_connected ? "PC + iPhone OK" : "iPhone Sẵn sàng";
     }
@@ -1688,6 +1750,13 @@ $("#statusBadge").onclick = async () => {
 
 checkServerStatus(true);
 setInterval(() => checkServerStatus(false), 15000);
+try {
+  const qpUrl = new URLSearchParams(window.location.search).get("url");
+  if (qpUrl && urlInput) {
+    urlInput.value = qpUrl.trim();
+    urlInput.dispatchEvent(new Event("input"));
+  }
+} catch (e) {}
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
