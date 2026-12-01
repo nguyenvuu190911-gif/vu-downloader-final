@@ -271,8 +271,24 @@ def _normalize_cookies_to_netscape(raw_text):
     return txt + "\n"
 
 
+def _bootstrap_env_cookies():
+    b64 = (os.environ.get("YT_COOKIES_B64") or "").strip()
+    if not b64:
+        return
+    try:
+        raw = base64.b64decode(b64).decode("utf-8", errors="ignore")
+        norm = _normalize_cookies_to_netscape(raw)
+        if norm and len(norm) >= 20:
+            with open(COOKIES_FILE, "w", encoding="utf-8") as f:
+                f.write(norm)
+    except Exception:
+        pass
+
+
 def _get_valid_cookies_file():
     cookies_file = COOKIES_FILE
+    if not os.path.isfile(cookies_file) or os.path.getsize(cookies_file) < 20:
+        _bootstrap_env_cookies()
     if not os.path.isfile(cookies_file) or os.path.getsize(cookies_file) < 20:
         return None
     try:
@@ -562,18 +578,31 @@ def _run_ffmpeg_with_progress(cmd, cwd, duration_sec, job, label):
         full_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", creationflags=creationflags
     )
-    for line in proc.stdout:
-        line = line.strip()
-        if line.startswith("out_time_us=") and duration_sec > 0 and job:
-            try:
-                us = int(line.split("=", 1)[1])
+    watchdog = threading.Timer(3600, proc.kill)
+    watchdog.daemon = True
+    watchdog.start()
+    diagnostics = []
+    try:
+        for line in proc.stdout:
+            line = line.strip()
+            if line and not re.match(r"^\w+\s*=", line):
+                diagnostics[:] = [*diagnostics[-3:], line[:300]]
+            if line.startswith("out_time_us=") and duration_sec > 0 and job:
+                try:
+                    us = int(line.split("=", 1)[1])
+                except ValueError:
+                    continue
                 pct = min(99, max(1, int((us / (duration_sec * 1_000_000.0)) * 100)))
                 job["status"] = "converting"
                 job["progress"] = f"{label} ({pct}%)"
-            except Exception:
-                pass
-    proc.wait(timeout=3600)
-    return proc.returncode
+        rc = proc.wait()
+        if rc and job is not None and IS_IOS_ON_DEVICE:
+            encoder = cmd[cmd.index("-c:v") + 1] if "-c:v" in cmd else "ffmpeg"
+            detail = " | ".join(diagnostics) or f"FFmpeg thoát với mã {rc}"
+            job.setdefault("conversion_errors", []).append(f"{encoder}: {detail}")
+        return rc
+    finally:
+        watchdog.cancel()
 
 
 def _get_ffmpeg_exe():
@@ -665,24 +694,59 @@ def _probe_audio_streams(filepath):
     return streams
 
 
-def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job=None, audio_mode="dual"):
-    """Ensure MP4/MKV/WEBM uses H.264/HEVC (hvc1) + AAC + iOS alternate_group audio & multi-sub via zero-copy GPU."""
+def _iphone_playable_video(codec, width, height):
+    return (
+        codec in ("h264", "hevc")
+        and 0 < min(width, height) <= 2160
+        and max(width, height) <= 3840
+    )
+
+
+def _ios_native_video_flags(ffmpeg_exe, width, height):
+    """Use the encoders actually compiled into this a-Shell FFmpeg."""
+    try:
+        info = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-encoders"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=12,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    available = set(re.findall(r"(?m)^\s*V[.A-Z]{5}\s+(\S+)", info.stdout + "\n" + info.stderr))
+    pixels = width * height
+    bitrate = "14M" if pixels >= 5_800_000 else "9M" if pixels >= 2_600_000 else "5M"
+    flags = []
+    for encoder, tag in (("hevc_videotoolbox", ["-tag:v", "hvc1"]), ("h264_videotoolbox", [])):
+        if encoder in available:
+            flags.append(["-c:v", encoder, "-b:v", bitrate, "-pix_fmt", "yuv420p", *tag])
+    if "libkvazaar" in available:
+        flags.append([
+            "-c:v", "libkvazaar", "-kvazaar-params", "preset=ultrafast",
+            "-b:v", bitrate, "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
+        ])
+    if "libx264" in available:
+        flags.append(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"])
+    return flags
+
+
+def _ensure_iphone_camera_roll_mp4(
+    filepath, sub_path=None, embed_sub=False, job=None, audio_mode="dual", native_video=False,
+):
+    """Prepare an MP4 while preserving audio and subtitle tracks."""
     ffmpeg_exe = _get_ffmpeg_exe()
     v_codec, a_codec, w_px, h_px, duration_sec = _probe_media_info(filepath)
     audio_streams = _probe_audio_streams(filepath)
-    # On iOS a-Shell: NEVER CPU-decode 4K/2K VP9/AV1 to re-encode (takes 30-120 min on phone!).
-    # Always instant 0s stream-copy (-c:v copy) into MP4 keeping full 4K + dual-audio + multi-sub!
-    ios_instant_copy = IS_IOS_ON_DEVICE and v_codec in ("", "h264", "hevc", "hevc_retag", "vp9", "av1", "av01")
-    if ios_instant_copy:
-        uhd_fast_remux = True
-    else:
-        caps = _detect_hw_encoders(ffmpeg_exe)
-        is_uhd = ((w_px or 0) * (h_px or 0)) > (1920 * 1080 * 1.15)
-        no_hw_uhd_enc = (caps["hevc"] is None) and (caps["h264"] == "libx264")
-        uhd_fast_remux = CLOUD_MODE and is_uhd and no_hw_uhd_enc and v_codec in ("vp9", "av1", "av01")
-    v_ok = v_codec in ("h264", "hevc") or uhd_fast_remux
-    v_copy = v_codec in ("h264", "hevc", "hevc_retag") or uhd_fast_remux
-    a_ok = (len(audio_streams) == 0) or all(s["codec"] in ("aac", "alac", "mp3") for s in audio_streams)
+    needs_resize = native_video and (min(w_px, h_px) > 2160 or max(w_px, h_px) > 3840)
+    vp9_or_av1 = v_codec in ("vp9", "av1", "av01")
+    fast_original = not native_video and IS_IOS_ON_DEVICE and vp9_or_av1
+    if not native_video and CLOUD_MODE and vp9_or_av1:
+        # Cloud Free (512MB RAM / CPU-only): instant 0s stream-copy into MP4 for VP9/AV1 (zero OOM, full 4K/2K!)
+        fast_original = True
+    v_ok = (v_codec in ("h264", "hevc") and not needs_resize) or fast_original
+    v_copy = v_ok or (v_codec == "hevc_retag" and not needs_resize)
+    apple_audio = ("aac",) if native_video else ("aac", "alac", "mp3")
+    a_ok = (not a_codec or a_codec in apple_audio) and all(
+        s["codec"] in apple_audio for s in audio_streams
+    )
     is_mp4 = filepath.lower().endswith(".mp4")
 
     if isinstance(sub_path, (list, tuple)):
@@ -711,7 +775,7 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
         job["eta"] = ""
         job["progress"] = "Đang đóng gói MP4 siêu tốc (0s chuyển mã)..." if v_copy else "Đang chuyển mã GPU siêu tốc..."
 
-    def _build_ff_cmd(use_zero_copy=False):
+    def _build_ff_cmd(use_zero_copy=False, encoder_flags=None):
         hw_in = []
         if not v_copy and not CLOUD_MODE and sys.platform == "win32":
             caps = _detect_hw_encoders(ffmpeg_exe)
@@ -731,13 +795,23 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
                 c.extend(["-map", f"{si + 1}:0"])
         else:
             c.extend(["-map", "0:v:0", "-map", "0:a?"])
+            if native_video and is_mp4:
+                c.extend(["-map", "0:s?", "-c:s", "copy"])
 
         if v_copy:
             c.extend(["-c:v", "copy"])
             if v_codec in ("hevc", "hevc_retag"):
                 c.extend(["-tag:v", "hvc1"])
         else:
-            c.extend(_get_vcodec_flags(ffmpeg_exe, width=w_px, height=h_px, zero_copy=use_zero_copy))
+            if needs_resize:
+                bounds = "2160:3840" if h_px > w_px else "3840:2160"
+                c.extend(["-vf", f"scale={bounds}:force_original_aspect_ratio=decrease:force_divisible_by=2"])
+            flags = encoder_flags if encoder_flags is not None else _get_vcodec_flags(
+                ffmpeg_exe, width=w_px, height=h_px, zero_copy=use_zero_copy
+            )
+            if native_video and "-pix_fmt" not in flags:
+                flags.extend(["-pix_fmt", "yuv420p"])
+            c.extend(flags)
 
         if a_codec or audio_streams:
             if a_ok:
@@ -778,37 +852,73 @@ def _ensure_iphone_camera_roll_mp4(filepath, sub_path=None, embed_sub=False, job
 
     try:
         label = "Đang đóng gói MP4 siêu tốc" if v_copy else "Đang chuyển mã GPU siêu tốc"
-        can_zero_copy = (
-            (not v_copy)
-            and (not CLOUD_MODE)
-            and (sys.platform == "win32")
-            and bool(_detect_hw_encoders(ffmpeg_exe)["hwaccel"])
-        )
-        rc = _run_ffmpeg_with_progress(_build_ff_cmd(use_zero_copy=can_zero_copy), work_dir, duration_sec, job, label)
+        if native_video and not v_copy and IS_IOS_ON_DEVICE:
+            flags = _ios_native_video_flags(ffmpeg_exe, w_px, h_px)
+            commands = [_build_ff_cmd(encoder_flags=opt) for opt in flags]
+            label = "Đang chuyển sang định dạng Kho Ảnh"
+            if not commands and job is not None:
+                job.setdefault("conversion_errors", []).append("FFmpeg không có bộ mã hóa H.264/HEVC khả dụng.")
+        else:
+            can_zero_copy = not v_copy and not CLOUD_MODE and sys.platform == "win32" and bool(
+                _detect_hw_encoders(ffmpeg_exe)["hwaccel"]
+            )
+            commands = [_build_ff_cmd(use_zero_copy=can_zero_copy)]
+            if can_zero_copy:
+                commands.append(_build_ff_cmd())
 
-        # Fallback if 10-bit HDR / exotic pixel surface rejected zero-copy D3D11 surface binding
-        if (rc != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) <= 10000) and can_zero_copy:
-            if os.path.exists(tmp_out):
+        for command in commands:
+            # A previous encoder may have left an unfinished MP4. Start each attempt clean.
+            if os.path.isfile(tmp_out):
+                os.remove(tmp_out)
+            if job is not None:
+                job["progress"] = label
+            rc = _run_ffmpeg_with_progress(command, work_dir, duration_sec, job, label)
+            if rc != 0 or not os.path.isfile(tmp_out) or not os.path.getsize(tmp_out):
+                continue
+            out_codec, _, out_width, out_height, out_duration = _probe_media_info(tmp_out)
+            usable = bool(out_codec and out_width and out_height and out_duration > 0)
+            if native_video:
+                usable = usable and _iphone_playable_video(out_codec, out_width, out_height)
+            if not usable:
+                if native_video and job is not None:
+                    job.setdefault("conversion_errors", []).append("MP4 của bộ mã hóa không qua kiểm tra.")
+                continue
+            os.replace(tmp_out, final_mp4)
+            if filepath != final_mp4:
                 try:
-                    os.remove(tmp_out)
-                except Exception:
+                    os.remove(filepath)
+                except OSError:
                     pass
-            rc = _run_ffmpeg_with_progress(_build_ff_cmd(use_zero_copy=False), work_dir, duration_sec, job, label)
-
-        if rc == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 10000:
-            if os.path.isfile(filepath):
-                os.remove(filepath)
-            if os.path.isfile(final_mp4) and final_mp4 != tmp_out:
-                os.remove(final_mp4)
-            os.rename(tmp_out, final_mp4)
             return final_mp4
-    except Exception:
-        if os.path.exists(tmp_out):
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        if os.path.isfile(tmp_out):
             try:
                 os.remove(tmp_out)
-            except Exception:
+            except OSError:
                 pass
     return filepath
+
+
+def _publish_phone_file(path, prefix, job_id):
+    name = os.path.basename(path).removeprefix(prefix).replace("：", " - ").replace("｜", "-")
+    dest = os.path.join(os.path.dirname(path), name)
+    if path == dest:
+        return path
+    if IS_IOS_ON_DEVICE and os.path.exists(dest):
+        stem, ext = os.path.splitext(dest)
+        dest = f"{stem} ({job_id}){ext}"
+    try:
+        os.replace(path, dest)
+        return dest
+    except OSError:
+        return path
+
+
+def _native_source_selector(selector):
+    avc_hevc = "[vcodec~='(?i)^(avc1|h264|hev1|hvc1|hevc|h265)'][width<=3840][height<=3840]"
+    return selector.removesuffix("/b/best").replace("bv*", "bv*" + avc_hevc) + "/b" + avc_hevc
 
 
 def _parse_ytdlp_progress(line, job):
@@ -858,6 +968,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         return
 
     options = options or {}
+    native_video = IS_IOS_ON_DEVICE and not options.get("original_video", False)
     dual_audio = bool(options.get("dual_audio", False))
     audio_mode = str(options.get("audio_mode") or ("dual" if dual_audio else "original")).lower()
     if audio_mode not in ("original", "vi", "dual"):
@@ -924,7 +1035,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         yt_clients = (
             "youtube:player_client=visionos,android_vr,ios,default"
             if (IS_IOS_ON_DEVICE or not deno_exe)
-            else "youtube:player_client=default,visionos,android_vr"
+            else "youtube:player_client=visionos,android_vr,default"
         )
         base_flags.extend(["--extractor-args", yt_clients])
         if deno_exe:
@@ -1014,22 +1125,12 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             ])
         else:
             height_map = {"2160": 2160, "1440": 1440, "1080": 1080, "720": 720, "480": 480}
-            max_h = height_map.get(quality)  # None for "max" / "best" -> uncapped 4K/8K!
+            max_h = height_map.get(quality)  # None for "max" / "best" -> uncapped 4K/8K even on Cloud (0s remux)!
             v = "bv*"
             b = "b/best"
-
-            # Smart Cloud protection (Render Free 512MB RAM / CPU-only):
-            # Short YT clips (<=3 min) keep full 4K; long YT videos auto-use native 1080p H.264+M4A (0s CPU transcode, zero OOM!)
             cloud_yt_cap = None
-            if CLOUD_MODE and is_yt and not max_h:
-                try:
-                    dur_cmd = [*ytdlp_cmd, "--no-warnings", "--print", "%(duration)s", "--skip-download"] + base_flags + [url]
-                    dr = subprocess.run(dur_cmd, capture_output=True, text=True, timeout=10)
-                    dur_val = float((dr.stdout or "").strip().splitlines()[0] or 0) if dr.returncode == 0 and (dr.stdout or "").strip() else 9999
-                except Exception:
-                    dur_val = 9999
-                if dur_val > 180 or dur_val <= 0:
-                    cloud_yt_cap = 1080  # sort_spec's vcodec:h264 picks native 1080p H.264 (137) + M4A automatically!
+            if CLOUD_MODE:
+                _cleanup_old_temp_files(max_age_sec=1800)
 
             if is_yt and audio_mode == "dual":
                 # Track 0 = Tiếng Việt dub (default on iPhone, no overlap!), Track 1 = Original/EN (switchable in Files/VLC)
@@ -1049,9 +1150,12 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             else:
                 fmt = f"{v}+ba/{b}"
 
-            eff_h = max_h or cloud_yt_cap
+            eff_h = max_h or cloud_yt_cap or (2160 if native_video else None)
             res_key = f"res:{eff_h}" if eff_h else "res"
-            if is_yt:
+            if native_video:
+                # Keep the chosen resolution first, then prefer a codec iPhone can decode.
+                sort_spec = f"{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
+            elif is_yt:
                 # proto before br -> fast direct HTTPS streams (313 4K / 137 1080p) instead of slow m3u8_native fragments (625/270)
                 sort_spec = f"{res_key},fps,hdr:12,vcodec:h264,aext:m4a,proto,br,size"
             else:
@@ -1111,7 +1215,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                     skip_next = True
                     continue
                 if tok.startswith("youtube:player_client="):
-                    fallback_cmd.append("youtube:player_client=visionos,android_vr,ios")
+                    fallback_cmd.append("youtube:player_client=visionos,android_vr,mweb,ios")
                 else:
                     fallback_cmd.append(tok)
             if _has_curl_cffi():
@@ -1120,6 +1224,24 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             _rc2, err2 = _run_ytdlp_stream(fallback_cmd, job)
             if err2:
                 last_err = err2
+            all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
+            finished_media = [
+                f for f in all_matches
+                if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
+                and not f.lower().endswith(sub_exts)
+            ]
+
+        if not finished_media and is_yt and CLOUD_MODE:
+            fallback_cmd3 = []
+            for tok in cmd[:-1]:
+                if tok.startswith("youtube:player_client="):
+                    fallback_cmd3.append("youtube:player_client=tv,web_embedded,web_safari,mweb")
+                else:
+                    fallback_cmd3.append(tok)
+            fallback_cmd3.append(url)
+            _rc3, err3 = _run_ytdlp_stream(fallback_cmd3, job)
+            if err3:
+                last_err = err3
             all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
             finished_media = [
                 f for f in all_matches
@@ -1178,22 +1300,48 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                         sub_path=sub_files,
                         embed_sub=(sub_mode == "embed"),
                         job=job,
-                        audio_mode=audio_mode
+                        audio_mode=audio_mode,
+                        native_video=native_video,
                     )
 
-            clean_name = os.path.basename(target).replace(prefix, "").replace("：", " - ").replace("｜", "-")
-            final_path = os.path.join(TEMP_DIR, clean_name)
-            try:
-                if target != final_path:
-                    if os.path.exists(final_path):
-                        os.remove(final_path)
-                    os.rename(target, final_path)
-                fname = clean_name
-            except Exception:
-                fname = os.path.basename(target)
-
-            actual_path = final_path if os.path.isfile(final_path) else target
+            actual_path = _publish_phone_file(target, prefix, job_id)
             v_c, a_c, w_px, h_px, _dur = _probe_media_info(actual_path)
+            if native_video and quality not in audio_qualities:
+                job["photos_compatible"] = (
+                    actual_path.lower().endswith(".mp4")
+                    and _iphone_playable_video(v_c, w_px, h_px)
+                    and a_c in ("", "aac")
+                )
+                if not job["photos_compatible"] and sub_mode != "hardsub" and not is_hls:
+                    # The maximum-quality original is already saved. Try a compatible source rendition.
+                    alt_prefix = f"vu_{job_id}_photos_"
+                    alt_template = os.path.join(TEMP_DIR, f"{alt_prefix}%(title).61B - iPhone.%(ext)s")
+                    alt_flags = list(base_flags)
+                    alt_flags[alt_flags.index("-o") + 1] = alt_template
+                    job.update(status="downloading", progress="Đang tải thêm bản tương thích Kho Ảnh")
+                    alt_cmd = [
+                        *ytdlp_cmd, *(["--audio-multistreams"] if is_yt and audio_mode == "dual" else []),
+                        "-f", _native_source_selector(fmt), "-S", sort_spec,
+                        "--merge-output-format", "mp4/mkv", *alt_flags, url,
+                    ]
+                    alt_rc, _ = _run_ytdlp_stream(alt_cmd, job)
+                    if alt_rc == 0:
+                        alternatives = glob.glob(os.path.join(TEMP_DIR, f"{alt_prefix}*.mp4"))
+                        alternatives += glob.glob(os.path.join(TEMP_DIR, f"{alt_prefix}*.mkv"))
+                        for alt in alternatives:
+                            alt = _ensure_iphone_camera_roll_mp4(
+                                alt, sub_path=sub_files, embed_sub=sub_mode == "embed",
+                                job=job, audio_mode=audio_mode, native_video=True,
+                            )
+                            av, aa, aw, ah, ad = _probe_media_info(alt)
+                            if alt.lower().endswith(".mp4") and _iphone_playable_video(av, aw, ah) and aa in ("", "aac") and ad > 0:
+                                job["original_filename"] = os.path.basename(actual_path)
+                                job["original_resolution"] = f"{w_px}×{h_px}"
+                                actual_path = _publish_phone_file(alt, alt_prefix, job_id)
+                                job["photos_compatible"] = True
+                                v_c, a_c, w_px, h_px = av, aa, aw, ah
+                                break
+            fname = os.path.basename(actual_path)
             if v_c == "hevc_retag":
                 v_c = "hevc"
 
@@ -1204,9 +1352,11 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 sub_final = os.path.join(TEMP_DIR, sub_clean)
                 try:
                     if sub_src != sub_final:
-                        if os.path.exists(sub_final):
-                            os.remove(sub_final)
-                        os.rename(sub_src, sub_final)
+                        if IS_IOS_ON_DEVICE and os.path.exists(sub_final):
+                            sub_stem, sub_ext = os.path.splitext(sub_clean)
+                            sub_clean = f"{sub_stem} ({job_id}){sub_ext}"
+                            sub_final = os.path.join(TEMP_DIR, sub_clean)
+                        os.replace(sub_src, sub_final)
                     job["sub_filename"] = sub_clean
                     job["sub_file_url"] = f"/api/get_temp_file/{urllib.parse.quote(sub_clean)}"
                 except Exception:
@@ -1230,7 +1380,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 or "not a bot" in err_msg.lower()
                 or "reloaded" in err_msg.lower()
             ):
-                err_msg = "YouTube đang chặn IP Cloud Render — hãy dùng TikTok/FB/IG/MP4 trên Cloud, hoặc bật PC Turbo / nạp YouTube Cookies trong Cài đặt!"
+                err_msg = f"YouTube đang chặn IP Cloud Render ({err_msg[:200]}) — hãy nạp lại YouTube Cookies hoặc dùng a-Shell / PC Turbo!"
             job["status"] = "error"
             job["error"] = err_msg
 
@@ -1381,7 +1531,27 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/ping":
             port = find_bridge_port() if not CLOUD_MODE else None
-            cookies_file = COOKIES_FILE
+            has_ck = bool(_get_valid_cookies_file())
+            pot_ok = False
+            if CLOUD_MODE:
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:4416/ping", timeout=1) as _pr:
+                        pot_ok = (_pr.status == 200)
+                except Exception:
+                    pot_ok = False
+            ytdlp_ver = getattr(PWAHandler, "_ytdlp_ver_cache", "")
+            if not ytdlp_ver:
+                try:
+                    _vr = subprocess.run(
+                        [*_ytdlp_cmd(), "--version"],
+                        capture_output=True, text=True, timeout=5,
+                        creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                    )
+                    if _vr.returncode == 0:
+                        ytdlp_ver = (_vr.stdout or "").strip()
+                        PWAHandler._ytdlp_ver_cache = ytdlp_ver
+                except Exception:
+                    pass
             payload = {
                 "status": "ok" if (port or CLOUD_MODE) else "pc_only",
                 "app": "VU DOWNLOADER FINAL",
@@ -1396,7 +1566,9 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 "bridge_connected": bool(port),
                 "bridge_port": port,
                 "aria2_enabled": bool(_find_aria2_exe()),
-                "cookies_set": os.path.isfile(cookies_file) and os.path.getsize(cookies_file) > 20,
+                "cookies_set": has_ck,
+                "ytdlp_version": ytdlp_ver,
+                "pot_provider": pot_ok,
                 "local_ip": get_local_ip(),
                 "mdns_host": get_mdns_host()
             }
