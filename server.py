@@ -1532,13 +1532,6 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
         if path == "/api/ping":
             port = find_bridge_port() if not CLOUD_MODE else None
             has_ck = bool(_get_valid_cookies_file())
-            pot_ok = False
-            if CLOUD_MODE:
-                try:
-                    with urllib.request.urlopen("http://127.0.0.1:4416/ping", timeout=1) as _pr:
-                        pot_ok = (_pr.status == 200)
-                except Exception:
-                    pot_ok = False
             ytdlp_ver = getattr(PWAHandler, "_ytdlp_ver_cache", "")
             if not ytdlp_ver:
                 try:
@@ -1568,7 +1561,6 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 "aria2_enabled": bool(_find_aria2_exe()),
                 "cookies_set": has_ck,
                 "ytdlp_version": ytdlp_ver,
-                "pot_provider": pot_ok,
                 "local_ip": get_local_ip(),
                 "mdns_host": get_mdns_host()
             }

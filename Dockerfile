@@ -1,26 +1,22 @@
-FROM brainicism/bgutil-ytdlp-pot-provider:2.0.2-deno AS bgutil
-
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=7860 \
-    DENO_DIR=/opt/bgutil/.cache/deno \
-    DENO_NO_PROMPT=1 \
-    DENO_NO_UPDATE_CHECK=1
+    PORT=7860
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg aria2 curl unzip ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy Deno + prebuilt BgUtils PO Token server (zero build time!)
-COPY --from=bgutil /usr/bin/deno /usr/local/bin/deno
-COPY --from=bgutil /app /opt/bgutil
+# Install Deno for YouTube JS player support
+RUN curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh
 
-# Install curl_cffi, yt-dlp-ejs, bgutil PO Token plugin, and GitHub nightly yt-dlp (visionos 4K!)
-RUN pip install --no-cache-dir -U "yt-dlp[default,curl-cffi]" bgutil-ytdlp-pot-provider \
-    && curl -fsSL https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
-    && chmod +x /usr/local/bin/yt-dlp
+# Install yt-dlp[default,curl-cffi] and unpack latest GitHub nightly into site-packages (fast startup + visionos 4K)
+RUN pip install --no-cache-dir -U "yt-dlp[default,curl-cffi]" \
+    && curl -fsSL https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp -o /tmp/yt-dlp-nightly.zip \
+    && SITE_DIR=$(python -c "import site; print(site.getsitepackages()[0])") \
+    && unzip -qo /tmp/yt-dlp-nightly.zip "yt_dlp/*" "yt_dlp_ejs/*" -d "$SITE_DIR" \
+    && rm -f /tmp/yt-dlp-nightly.zip
 
 # Non-root user UID 1000
 RUN useradd -m -u 1000 user
@@ -32,9 +28,9 @@ RUN mkdir -p /app/icons /app/temp \
          if [ -f "/app/$f" ] && [ ! -f "/app/icons/$f" ]; then mv "/app/$f" "/app/icons/$f"; fi; \
        done \
     && rm -rf /app/__pycache__ \
-    && chown -R user:user /app /opt/bgutil
+    && chown -R user:user /app
 
 USER user
 EXPOSE 7860
 
-CMD ["sh", "-c", "deno run --allow-env --allow-net --allow-ffi=/opt/bgutil/node_modules --allow-read=/opt/bgutil/node_modules /opt/bgutil/src/main.ts --host 127.0.0.1 --port 4416 & exec python server.py"]
+CMD ["python", "server.py"]
