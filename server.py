@@ -544,13 +544,15 @@ def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False):
     else:
         bv, maxr = "2500k", "4M"
 
-    # For >1080p (2K/4K/8K), prefer hardware HEVC (hvc1) — native iPhone 12 Camera Roll 4K format, 2x smaller & faster!
-    if is_uhd and caps["hevc"]:
+    # On AMD GPUs up to 4K (3840x2160), prefer h264_amf (avc1 High L5.1) — 100% universally playable in iOS Files & Photos
+    # without AMD hevc_amf Level 5.2 / AVFoundation quirks. Use hardware HEVC (with Apple-safe main/L5.1) for NVENC/QSV/VT or >4K.
+    use_hw_hevc = is_uhd and caps["hevc"] and not (caps["hevc"] == "hevc_amf" and pixels <= 3840 * 2160 * 1.05 and caps["h264"] == "h264_amf")
+    if use_hw_hevc:
         hevc = caps["hevc"]
         if hevc == "hevc_nvenc":
             return ["-c:v", "hevc_nvenc", "-preset", "p2", "-rc", "vbr", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "hvc1"]
         if hevc == "hevc_amf":
-            return ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "hvc1"]
+            return ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "vbr_peak", "-profile", "main", "-profile_tier", "main", "-level", "5.1", "-header_insertion_mode", "gop", "-aud", "1", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "hvc1"]
         if hevc == "hevc_qsv":
             return ["-c:v", "hevc_qsv", "-preset", "veryfast", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "hvc1"]
         if hevc == "hevc_videotoolbox":
@@ -560,7 +562,7 @@ def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False):
     if enc == "h264_nvenc":
         return ["-c:v", "h264_nvenc", "-preset", "p2", "-rc", "vbr", "-b:v", bv, "-maxrate", maxr, *pix_flags]
     if enc == "h264_amf":
-        return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", bv, "-maxrate", maxr, *pix_flags]
+        return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-profile:v", "high", "-level", "5.1", "-b:v", bv, "-maxrate", maxr, *pix_flags]
     if enc == "h264_qsv":
         return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", bv, "-maxrate", maxr, *pix_flags]
     if enc == "h264_videotoolbox":
@@ -766,8 +768,9 @@ def _ensure_iphone_camera_roll_mp4(
     tmp_out = base_no_ext + "_ioscompat.mp4"
     final_mp4 = base_no_ext + ".mp4"
     src_size = os.path.getsize(filepath) if os.path.isfile(filepath) else 0
-    # Skip redundant multi-GB second-pass rewrite when file >300MB (saved directly to iPhone Files!)
-    mov_flags = ["-movflags", "+faststart"] if src_size <= 314572800 else []
+    # Put moov atom at front (+faststart) up to 1.5GB on PC/Cloud so iOS QuickLook/Files/Photos open instantly!
+    fs_limit = 314572800 if IS_IOS_ON_DEVICE else 1610612736
+    mov_flags = ["-movflags", "+faststart"] if src_size <= fs_limit else []
 
     if job:
         job["status"] = "converting"
@@ -901,8 +904,14 @@ def _ensure_iphone_camera_roll_mp4(
     return filepath
 
 
+def _sanitize_ios_filename(name):
+    for bad, rep in (("：", " - "), ("｜", "-"), ("⧸", ""), ("／", ""), ("？", ""), ("＂", ""), ("＊", ""), ("＜", ""), ("＞", "")):
+        name = name.replace(bad, rep)
+    return re.sub(r"\s{2,}", " ", name).strip()
+
+
 def _publish_phone_file(path, prefix, job_id):
-    name = os.path.basename(path).removeprefix(prefix).replace("：", " - ").replace("｜", "-")
+    name = _sanitize_ios_filename(os.path.basename(path).removeprefix(prefix))
     dest = os.path.join(os.path.dirname(path), name)
     if path == dest:
         return path
@@ -1352,7 +1361,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             if sub_files and sub_mode in ("embed", "hardsub"):
                 sub_files.sort(key=sub_key_fn)
                 sub_src = sub_files[0]
-                sub_clean = os.path.basename(sub_src).replace(prefix, "").replace("：", " - ").replace("｜", "-")
+                sub_clean = _sanitize_ios_filename(os.path.basename(sub_src).replace(prefix, ""))
                 sub_final = os.path.join(TEMP_DIR, sub_clean)
                 try:
                     if sub_src != sub_final:
@@ -1540,16 +1549,23 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
             ytdlp_ver = getattr(PWAHandler, "_ytdlp_ver_cache", "")
             if not ytdlp_ver:
                 try:
-                    _vr = subprocess.run(
-                        [*_ytdlp_cmd(), "--version"],
-                        capture_output=True, text=True, timeout=5,
-                        creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-                    )
-                    if _vr.returncode == 0:
-                        ytdlp_ver = (_vr.stdout or "").strip()
-                        PWAHandler._ytdlp_ver_cache = ytdlp_ver
+                    import yt_dlp.version as _ydv
+                    ytdlp_ver = str(getattr(_ydv, "__version__", "") or "").strip()
                 except Exception:
                     pass
+                if not ytdlp_ver:
+                    try:
+                        _vr = subprocess.run(
+                            [*_ytdlp_cmd(), "--version"],
+                            capture_output=True, text=True, timeout=8,
+                            creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                        )
+                        if _vr.returncode == 0:
+                            ytdlp_ver = (_vr.stdout or "").strip()
+                    except Exception:
+                        pass
+                if ytdlp_ver:
+                    PWAHandler._ytdlp_ver_cache = ytdlp_ver
             payload = {
                 "status": "ok" if (port or CLOUD_MODE) else "pc_only",
                 "app": "VU DOWNLOADER FINAL",
