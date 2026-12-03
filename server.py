@@ -756,10 +756,12 @@ def _ensure_iphone_camera_roll_mp4(
     vp9_or_av1 = v_codec in ("vp9", "av1", "av01")
     is_uhd = ((w_px or 0) * (h_px or 0)) > (1920 * 1080 * 1.15)
     src_bytes = os.path.getsize(filepath) if os.path.isfile(filepath) else 0
-    fast_original = not native_video and IS_IOS_ON_DEVICE and vp9_or_av1
+    # Never CPU-re-encode large/long 2K/4K/8K (VP9/AV1) on iPhone CPU or Cloud Free (>125MB or >3min -> instant 0s stream-copy!).
+    # Short <=1080p / <=125MB clips (IG/TikTok/FB Reels) convert cleanly to Apple-native H.264/HEVC for Files & Camera Roll.
+    fast_original = IS_IOS_ON_DEVICE and vp9_or_av1 and (
+        (not native_video) or (is_uhd and (src_bytes > 125_000_000 or duration_sec > 180))
+    )
     if not native_video and CLOUD_MODE and vp9_or_av1 and is_uhd and (src_bytes > 125_000_000 or duration_sec > 180):
-        # Cloud Free (512MB RAM / CPU-only): keep 0s stream-copy only for large/long 2K/4K/8K (>125MB or >3min);
-        # <=1080p and short IG/TikTok/FB reels transcode directly to Apple-native H.264 (avc1) so iPhone always plays them!
         fast_original = True
     v_ok = (v_codec in ("h264", "hevc") and not needs_resize) or fast_original
     v_copy = v_ok or (v_codec == "hevc_retag" and not needs_resize)
@@ -787,8 +789,8 @@ def _ensure_iphone_camera_roll_mp4(
     tmp_out = base_no_ext + "_ioscompat.mp4"
     final_mp4 = base_no_ext + ".mp4"
     src_size = os.path.getsize(filepath) if os.path.isfile(filepath) else 0
-    # Put moov atom at front (+faststart) up to 1.5GB on PC/Cloud so iOS QuickLook/Files/Photos open instantly!
-    fs_limit = 314572800 if IS_IOS_ON_DEVICE else 1610612736
+    # Put moov atom at front (+faststart) up to 800MB on iOS and 1.5GB on PC/Cloud so Files/Photos open instantly!
+    fs_limit = 838860800 if IS_IOS_ON_DEVICE else 1610612736
     mov_flags = ["-movflags", "+faststart"] if src_size <= fs_limit else []
 
     if job:
@@ -1568,11 +1570,22 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
             has_ck = bool(_get_valid_cookies_file())
             ytdlp_ver = getattr(PWAHandler, "_ytdlp_ver_cache", "")
             if not ytdlp_ver:
-                try:
-                    import yt_dlp.version as _ydv
-                    ytdlp_ver = str(getattr(_ydv, "__version__", "") or "").strip()
-                except Exception:
-                    pass
+                if IS_IOS_ON_DEVICE and os.path.isfile(os.path.join(PWA_DIR, "yt-dlp")):
+                    try:
+                        import zipfile
+                        with zipfile.ZipFile(os.path.join(PWA_DIR, "yt-dlp")) as _zf:
+                            _vt = _zf.read("yt_dlp/version.py").decode("utf-8", errors="ignore")
+                            _vm = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", _vt)
+                            if _vm:
+                                ytdlp_ver = _vm.group(1).strip()
+                    except Exception:
+                        pass
+                if not ytdlp_ver:
+                    try:
+                        import yt_dlp.version as _ydv
+                        ytdlp_ver = str(getattr(_ydv, "__version__", "") or "").strip()
+                    except Exception:
+                        pass
                 if not ytdlp_ver:
                     try:
                         _vr = subprocess.run(
@@ -2011,6 +2024,8 @@ class DualStackHTTPServer(http.server.ThreadingHTTPServer):
 
 
 def _create_http_server(port=PWA_PORT):
+    if IS_IOS_ON_DEVICE:
+        return http.server.ThreadingHTTPServer(("127.0.0.1", port), PWAHandler)
     try:
         return DualStackHTTPServer(("::", port), PWAHandler)
     except Exception:
