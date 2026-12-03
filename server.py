@@ -1835,6 +1835,7 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
             url = _clean_and_resolve_url(data.get("url", "").strip())
             quality = str(data.get("quality", "max")).lower()
             options = {
+                "native_video": bool(data.get("native_video", False)),
                 "dual_audio": bool(data.get("dual_audio", False)),
                 "audio_mode": str(data.get("audio_mode") or ("dual" if data.get("dual_audio") else "original")).lower(),
                 "sub_mode": str(data.get("sub_mode", "none")).lower(),
