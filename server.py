@@ -416,6 +416,16 @@ def _probe_via_ffmpeg_stderr(filepath):
     return v_codec, a_codec, w_px, h_px, dur, a_streams
 
 
+def _mp4_has_clean_faststart(filepath):
+    """Return True if an MP4 has its moov atom at the start and is not a fragmented DASH (moof) file."""
+    try:
+        with open(filepath, "rb") as f:
+            head = f.read(128)
+        return (b"ftyp" in head[:32]) and (b"moov" in head) and (b"moof" not in head)
+    except Exception:
+        return False
+
+
 def _probe_media_info(filepath):
     """Return (video_codec, audio_codec, width, height, duration_sec) via ffprobe (or ffmpeg fallback)."""
     ffprobe_exe = _find_ffprobe_exe()
@@ -424,7 +434,7 @@ def _probe_media_info(filepath):
     try:
         res = subprocess.run(
             [ffprobe_exe, "-v", "error",
-             "-show_entries", "format=duration:stream=codec_type,codec_name,codec_tag_string,width,height",
+             "-show_entries", "format=duration:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height",
              "-of", "json", filepath],
             capture_output=True, text=True, timeout=20, creationflags=creationflags
         )
@@ -438,8 +448,11 @@ def _probe_media_info(filepath):
                 if s.get("codec_type") == "video" and not v_codec:
                     v_codec = (s.get("codec_name") or "").lower()
                     v_tag = (s.get("codec_tag_string") or "").lower()
+                    pix = (s.get("pix_fmt") or "").lower()
                     if v_codec == "hevc" and v_tag and v_tag != "hvc1":
                         v_codec = "hevc_retag"
+                    elif v_codec == "h264" and pix and pix not in ("yuv420p", "yuvj420p", "nv12"):
+                        v_codec = "h264_reencode"
                     width = int(s.get("width") or 0)
                     height = int(s.get("height") or 0)
                 elif s.get("codec_type") == "audio" and not a_codec:
@@ -560,16 +573,18 @@ def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False):
 
     enc = caps["h264"]
     if enc == "h264_nvenc":
-        return ["-c:v", "h264_nvenc", "-preset", "p2", "-rc", "vbr", "-b:v", bv, "-maxrate", maxr, *pix_flags]
+        return ["-c:v", "h264_nvenc", "-preset", "p2", "-rc", "vbr", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "avc1"]
     if enc == "h264_amf":
-        return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-profile:v", "high", "-level", "5.1", "-b:v", bv, "-maxrate", maxr, *pix_flags]
+        return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-profile:v", "high", "-level", "5.1", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "avc1"]
     if enc == "h264_qsv":
-        return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", bv, "-maxrate", maxr, *pix_flags]
+        return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "avc1"]
     if enc == "h264_videotoolbox":
-        return ["-c:v", "h264_videotoolbox", "-b:v", bv, "-maxrate", maxr]
+        return ["-c:v", "h264_videotoolbox", "-b:v", bv, "-maxrate", maxr, "-tag:v", "avc1"]
     preset = "ultrafast" if CLOUD_MODE else "veryfast"
     flags = ["-threads", "1"] if CLOUD_MODE else []
-    flags.extend(["-c:v", "libx264", "-preset", preset, "-crf", "18", "-pix_fmt", "yuv420p"])
+    lvl = "5.1" if is_uhd else "4.1"
+    crf = "20" if CLOUD_MODE else "18"
+    flags.extend(["-c:v", "libx264", "-preset", preset, "-crf", crf, "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
     return flags
 
 
@@ -739,9 +754,12 @@ def _ensure_iphone_camera_roll_mp4(
     audio_streams = _probe_audio_streams(filepath)
     needs_resize = native_video and (min(w_px, h_px) > 2160 or max(w_px, h_px) > 3840)
     vp9_or_av1 = v_codec in ("vp9", "av1", "av01")
+    is_uhd = ((w_px or 0) * (h_px or 0)) > (1920 * 1080 * 1.15)
+    src_bytes = os.path.getsize(filepath) if os.path.isfile(filepath) else 0
     fast_original = not native_video and IS_IOS_ON_DEVICE and vp9_or_av1
-    if not native_video and CLOUD_MODE and vp9_or_av1:
-        # Cloud Free (512MB RAM / CPU-only): instant 0s stream-copy into MP4 for VP9/AV1 (zero OOM, full 4K/2K!)
+    if not native_video and CLOUD_MODE and vp9_or_av1 and is_uhd and (src_bytes > 125_000_000 or duration_sec > 180):
+        # Cloud Free (512MB RAM / CPU-only): keep 0s stream-copy only for large/long 2K/4K/8K (>125MB or >3min);
+        # <=1080p and short IG/TikTok/FB reels transcode directly to Apple-native H.264 (avc1) so iPhone always plays them!
         fast_original = True
     v_ok = (v_codec in ("h264", "hevc") and not needs_resize) or fast_original
     v_copy = v_ok or (v_codec == "hevc_retag" and not needs_resize)
@@ -760,8 +778,9 @@ def _ensure_iphone_camera_roll_mp4(
     has_sub = bool(embed_sub and sub_list)
     # Crucial iOS fix: if >=2 audio tracks BOTH have default=1, iOS plays both voices simultaneously!
     multi_audio_conflict = len(audio_streams) >= 2 and sum(1 for s in audio_streams if s["default"]) != 1
+    clean_mp4 = is_mp4 and (IS_IOS_ON_DEVICE or _mp4_has_clean_faststart(filepath))
 
-    if is_mp4 and v_ok and a_ok and not has_sub and not multi_audio_conflict:
+    if clean_mp4 and v_ok and a_ok and not has_sub and not multi_audio_conflict:
         return filepath
     work_dir = os.path.dirname(filepath)
     base_no_ext = os.path.splitext(filepath)[0]
@@ -977,7 +996,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         return
 
     options = options or {}
-    native_video = IS_IOS_ON_DEVICE and not options.get("original_video", False)
+    native_video = bool(options.get("native_video", False)) or (IS_IOS_ON_DEVICE and not options.get("original_video", False))
     dual_audio = bool(options.get("dual_audio", False))
     audio_mode = str(options.get("audio_mode") or ("dual" if dual_audio else "original")).lower()
     if audio_mode not in ("original", "vi", "dual"):
@@ -1170,7 +1189,8 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 # proto before br -> fast direct HTTPS streams (313 4K / 137 1080p) instead of slow m3u8_native fragments (625/270)
                 sort_spec = f"{res_key},fps,hdr:12,vcodec:h264,aext:m4a,proto,br,size"
             else:
-                sort_spec = f"{res_key},fps,hdr:12,br,size,vcodec,acodec"
+                # Best resolution first, then prefer iPhone-native H.264/M4A over unplayable AV1/VP9 on TikTok/IG/FB/Douyin!
+                sort_spec = f"{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
             cmd.extend([
                 "-f", fmt,
                 "-S", sort_spec,

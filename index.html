@@ -52,6 +52,18 @@
     background-attachment: fixed;
   }
 
+  body::before {
+    content: "";
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: calc(var(--safe-top) + 6px);
+    background: linear-gradient(180deg, rgba(6, 10, 16, 0.96) 55%, rgba(6, 10, 16, 0) 100%);
+    pointer-events: none;
+    z-index: 999;
+  }
+
   .header {
     margin: 0 16px 14px;
     padding: 13px 15px;
@@ -1424,6 +1436,7 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
     const payload = {
       url,
       quality: useQuality,
+      native_video: (destination === "camera_roll") && !(isCloudMode && !usePcTurbo && !iosEngineReachable && isYtLink),
       audio_mode: selectedAudioMode,
       dual_audio: selectedAudioMode === "dual",
       sub_mode: useSubMode,
