@@ -789,8 +789,8 @@ def _ensure_iphone_camera_roll_mp4(
     tmp_out = base_no_ext + "_ioscompat.mp4"
     final_mp4 = base_no_ext + ".mp4"
     src_size = os.path.getsize(filepath) if os.path.isfile(filepath) else 0
-    # Put moov atom at front (+faststart) up to 800MB on iOS and 1.5GB on PC/Cloud so Files/Photos open instantly!
-    fs_limit = 838860800 if IS_IOS_ON_DEVICE else 1610612736
+    # Put moov atom at front (+faststart) up to 2.5GB on iOS and 4.0GB on PC/Cloud so Files/Photos open instantly!
+    fs_limit = 2684354560 if IS_IOS_ON_DEVICE else 4294967296
     mov_flags = ["-movflags", "+faststart"] if src_size <= fs_limit else []
 
     if job:
@@ -799,7 +799,7 @@ def _ensure_iphone_camera_roll_mp4(
         job["eta"] = ""
         job["progress"] = "Đang đóng gói MP4 siêu tốc (0s chuyển mã)..." if v_copy else "Đang chuyển mã GPU siêu tốc..."
 
-    def _build_ff_cmd(use_zero_copy=False, encoder_flags=None):
+    def _build_ff_cmd(use_zero_copy=False, encoder_flags=None, include_subs=has_sub, extra_flags=()):
         hw_in = []
         if not v_copy and not CLOUD_MODE and sys.platform == "win32":
             caps = _detect_hw_encoders(ffmpeg_exe)
@@ -811,7 +811,7 @@ def _ensure_iphone_camera_roll_mp4(
                 hw_in = ["-hwaccel", "auto"]
 
         c = [ffmpeg_exe, "-y", *hw_in, "-i", os.path.basename(filepath)]
-        if has_sub:
+        if include_subs:
             for sp in sub_list:
                 c.extend(["-i", os.path.basename(sp)])
             c.extend(["-map", "0:v:0", "-map", "0:a?"])
@@ -830,7 +830,7 @@ def _ensure_iphone_camera_roll_mp4(
             if needs_resize:
                 bounds = "2160:3840" if h_px > w_px else "3840:2160"
                 c.extend(["-vf", f"scale={bounds}:force_original_aspect_ratio=decrease:force_divisible_by=2"])
-            flags = encoder_flags if encoder_flags is not None else _get_vcodec_flags(
+            flags = list(encoder_flags) if encoder_flags is not None else _get_vcodec_flags(
                 ffmpeg_exe, width=w_px, height=h_px, zero_copy=use_zero_copy
             )
             if native_video and "-pix_fmt" not in flags:
@@ -855,7 +855,7 @@ def _ensure_iphone_camera_roll_mp4(
                         lbl = "Âm thanh chính" if idx == 0 else f"Âm thanh phụ {idx + 1}"
                         c.extend([f"-metadata:s:a:{idx}", f"title={lbl}", f"-metadata:s:a:{idx}", f"handler_name={lbl}"])
 
-        if has_sub:
+        if include_subs:
             c.extend(["-c:s", "mov_text"])
             for si, sp in enumerate(sub_list):
                 c.extend([f"-disposition:s:{si}", "default" if si == 0 else "0"])
@@ -871,7 +871,7 @@ def _ensure_iphone_camera_roll_mp4(
                 elif any(t in sub_low for t in (".ko.", ".ko-", "_ko.")):
                     c.extend([f"-metadata:s:s:{si}", "language=kor", f"-metadata:s:s:{si}", "title=한국어"])
 
-        c.extend([*mov_flags, os.path.basename(tmp_out)])
+        c.extend([*extra_flags, *mov_flags, os.path.basename(tmp_out)])
         return c
 
     try:
@@ -879,6 +879,8 @@ def _ensure_iphone_camera_roll_mp4(
         if native_video and not v_copy and IS_IOS_ON_DEVICE:
             flags = _ios_native_video_flags(ffmpeg_exe, w_px, h_px)
             commands = [_build_ff_cmd(encoder_flags=opt) for opt in flags]
+            if has_sub:
+                commands.extend([_build_ff_cmd(encoder_flags=opt, include_subs=False) for opt in flags])
             label = "Đang chuyển sang định dạng Kho Ảnh"
             if not commands and job is not None:
                 job.setdefault("conversion_errors", []).append("FFmpeg không có bộ mã hóa H.264/HEVC khả dụng.")
@@ -889,6 +891,10 @@ def _ensure_iphone_camera_roll_mp4(
             commands = [_build_ff_cmd(use_zero_copy=can_zero_copy)]
             if can_zero_copy:
                 commands.append(_build_ff_cmd())
+            if has_sub:
+                commands.append(_build_ff_cmd(include_subs=False))
+            if v_copy and vp9_or_av1:
+                commands.append(_build_ff_cmd(include_subs=False, extra_flags=("-strict", "unofficial")))
 
         for command in commands:
             # A previous encoder may have left an unfinished MP4. Start each attempt clean.
@@ -1182,11 +1188,16 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             else:
                 fmt = f"{v}+ba/{b}"
 
+            raw_fmt = fmt
             eff_h = max_h or cloud_yt_cap or (2160 if native_video else None)
             res_key = f"res:{eff_h}" if eff_h else "res"
             if native_video:
                 # Keep the chosen resolution first, then prefer a codec iPhone can decode.
                 sort_spec = f"{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
+                if IS_IOS_ON_DEVICE or CLOUD_MODE:
+                    # On iPhone / Cloud CPU, prefer Apple-native H.264/HEVC streams (4K HEVC or 1080p H.264) FIRST
+                    # so yt-dlp never downloads multi-GB unplayable VP9/AV1 MKV before an Apple-native MP4!
+                    fmt = f"{_native_source_selector(raw_fmt)}/{raw_fmt}"
             elif is_yt:
                 # proto before br -> fast direct HTTPS streams (313 4K / 137 1080p) instead of slow m3u8_native fragments (625/270)
                 sort_spec = f"{res_key},fps,hdr:12,vcodec:h264,aext:m4a,proto,br,size"
@@ -1356,7 +1367,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                     job.update(status="downloading", progress="Đang tải thêm bản tương thích Kho Ảnh")
                     alt_cmd = [
                         *ytdlp_cmd, *(["--audio-multistreams"] if is_yt and audio_mode == "dual" else []),
-                        "-f", _native_source_selector(fmt), "-S", sort_spec,
+                        "-f", _native_source_selector(raw_fmt), "-S", sort_spec,
                         "--merge-output-format", "mp4/mkv", *alt_flags, url,
                     ]
                     alt_rc, _ = _run_ytdlp_stream(alt_cmd, job)
@@ -1370,9 +1381,13 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                             )
                             av, aa, aw, ah, ad = _probe_media_info(alt)
                             if alt.lower().endswith(".mp4") and _iphone_playable_video(av, aw, ah) and aa in ("", "aac") and ad > 0:
-                                job["original_filename"] = os.path.basename(actual_path)
-                                job["original_resolution"] = f"{w_px}×{h_px}"
+                                unplayable_prev = actual_path
                                 actual_path = _publish_phone_file(alt, alt_prefix, job_id)
+                                if unplayable_prev and unplayable_prev != actual_path and os.path.isfile(unplayable_prev):
+                                    try:
+                                        os.remove(unplayable_prev)
+                                    except OSError:
+                                        pass
                                 job["photos_compatible"] = True
                                 v_c, a_c, w_px, h_px = av, aa, aw, ah
                                 break

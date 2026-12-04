@@ -1436,7 +1436,7 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
     const payload = {
       url,
       quality: useQuality,
-      native_video: (destination === "camera_roll") && !(isCloudMode && !usePcTurbo && !iosEngineReachable && isYtLink),
+      native_video: true,
       audio_mode: selectedAudioMode,
       dual_audio: selectedAudioMode === "dual",
       sub_mode: useSubMode,

@@ -1,15 +1,15 @@
 """
-VU DOWNLOADER FINAL v5.0 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v5.1 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay 100% doc lap bang chinh mang 4G/Wi-Fi cua iPhone (iPhone 8 / iPhone 12+) — KHONG CAN BAT PC!
 
-Che do khuyen dung cho video dai 20-60 phut (khong lo iOS treo nen):
+Mac dinh LUON tai chuan MP4 (H.264/HEVC + AAC +faststart) mo ngay trong Tep & luu thang Camera Roll:
     python vu_ios.py
-
-Giu video goc neu muon dung trinh phat ho tro VP9/AV1 (VLC / Outplayer):
-    python vu_ios.py --original-video
 
 Che do Web giao dien giong App (http://127.0.0.1:7788/):
     python vu_ios.py --web
+
+Giu ban goc VP9/AV1 cho app ngoai (VLC / Outplayer — KHONG luu duoc Camera Roll):
+    python vu_ios.py --vlc
 
 Cap nhat code & yt-dlp nightly moi nhat tu Cloud:
     python vu_ios.py --update
@@ -169,13 +169,13 @@ def _cleanup_stale_temps():
 def run_cli():
     eng_ver = _ensure_ytdlp()
     _cleanup_stale_temps()
-    original_video = "--original-video" in sys.argv
+    original_video = ("--original-video" in sys.argv) or ("--vlc" in sys.argv)
     vu_srv = _load_server_engine()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.0 — iPhone a-Shell")
-    print(f"  Engine: yt-dlp {eng_ver} (4K/2K/1080p)")
-    print("  Video goc cho VLC / Outplayer" if original_video else "  Mac dinh [1] chuan Tep & Kho Anh | [2] Max 4K/2K")
+    print("  VU DOWNLOADER FINAL v5.1 — iPhone a-Shell")
+    print(f"  Engine: yt-dlp {eng_ver} (Chuan MP4 Tep & Kho Anh)")
+    print("  Che do VLC/Outplayer (VP9/AV1)" if original_video else "  Mac dinh [1] Max chuan MP4 Phat ngay Tep & Kho Anh")
     print("  Mang 4G/Wi-Fi iPhone · Khong lo iOS treo nen")
     print("  Song ngu Viet+Anh · Da Sub · No-Overlap · 0s Remux")
     print("=" * 52)
@@ -203,22 +203,29 @@ def run_cli():
             continue
 
         print("\nChon che do nhanh:")
-        print("  [1] 1080p FHD Chuan iPhone (0s · Phat ngay Tep & Kho Anh · 2 tieng + Sub vi,en) [Mac dinh]")
-        print("  [2] Toi da 4K/2K Sieu toc (0s · YT giu 4K cho VLC/Outplayer, IG/TT chuan Kho Anh)")
+        print("  [1] Toi da Chuan iPhone (.mp4 · Phat ngay Tep & Luu Camera Roll · 2 tieng + Sub vi,en) [Mac dinh]")
+        print("  [2] 1080p FHD Nhanh & Nhe (.mp4 · Phat ngay Tep & Luu Camera Roll)")
         print("  [3] Tuy chinh chi tiet (MP3 / FLAC / Chi Sub / Chon ngon ngu)")
+        print("  [4] Ban goc 4K VP9/AV1 cho VLC/Outplayer (KHONG mo duoc trong Tep/Kho Anh)")
         mode_c = input("Nhap so (mac dinh 1): ").strip() or "1"
 
-        is_yt_link = ("youtube.com" in url.lower() or "youtu.be" in url.lower())
         use_original_video = original_video
 
         if mode_c == "3":
             quality, options = _prompt_custom_options()
-            if quality in ("max", "2160", "1440") and is_yt_link:
-                use_original_video = True
         elif mode_c == "2":
+            quality = "1080"
+            options = {
+                "dual_audio": True,
+                "audio_mode": "dual",
+                "sub_mode": "embed",
+                "sub_langs": "vi,en",
+                "sub_format": "srt",
+                "auto_subs": True,
+            }
+        elif mode_c == "4":
             quality = "max"
-            if is_yt_link:
-                use_original_video = True
+            use_original_video = True
             options = {
                 "dual_audio": True,
                 "audio_mode": "dual",
@@ -228,7 +235,7 @@ def run_cli():
                 "auto_subs": True,
             }
         else:
-            quality = "1080"
+            quality = "max"
             options = {
                 "dual_audio": True,
                 "audio_mode": "dual",
@@ -323,7 +330,6 @@ def run_auto(raw_arg=""):
     sub_mode = (parts[3] if len(parts) > 3 and parts[3] else "embed").lower()
     sub_langs = (parts[4] if len(parts) > 4 and parts[4] else "vi,en")
 
-    is_yt_link = ("youtube.com" in url.lower() or "youtu.be" in url.lower())
     options = {
         "dual_audio": (audio_mode == "dual"),
         "audio_mode": audio_mode,
@@ -331,11 +337,11 @@ def run_auto(raw_arg=""):
         "sub_langs": sub_langs,
         "sub_format": "srt",
         "auto_subs": True,
-        "original_video": (quality in ("max", "2160", "1440") and is_yt_link),
+        "original_video": ("--original-video" in sys.argv) or ("--vlc" in sys.argv),
     }
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.0 — iPhone AUTO 4K")
+    print("  VU DOWNLOADER FINAL v5.1 — iPhone AUTO MP4")
     print(f"  Engine: yt-dlp {eng_ver} · Khong can PC/Cookies")
     print(f"  Link: {url[:68]}")
     print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs}) | 0s remux")
@@ -398,7 +404,7 @@ def run_web():
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.0 — Web UI tren iPhone")
+    print("  VU DOWNLOADER FINAL v5.1 — Web UI tren iPhone")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)
