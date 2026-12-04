@@ -1,8 +1,11 @@
 """
-VU DOWNLOADER FINAL v5.2 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v5.3 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay doc lap bang mang 4G/Wi-Fi cua iPhone HOAC tu dong nho GPU PC neu cung Wi-Fi!
 
-Mac dinh [1] LUON tai 4K/60fps Best Quality chuan MP4 (H.264/HEVC + AAC +faststart) cho Tep & Camera Roll:
+- Co PC cung Wi-Fi: [1] Tu dong tai 4K/60fps + PC GPU encode MP4 Camera Roll chi ~1-3 phut!
+- Tat PC (iPhone doc lap):
+    [1] Nhanh 0s chuan Tep & Camera Roll (.mp4 ~1-2 phut, khong treo CPU!)
+    [2] Dung 4K/60fps nguyen ban 0s (~2 phut, xem VLC/Outplayer!)
     python vu_ios.py
 
 Che do Web giao dien giong App (http://127.0.0.1:7788/):
@@ -313,7 +316,7 @@ def _prompt_custom_options():
 def _cleanup_stale_temps():
     try:
         for fn in os.listdir(OUT_DIR):
-            if fn.startswith("vu_") and fn.endswith((".part", "_ioscompat.mp4", ".mkv", ".ytdl")):
+            if fn.startswith("vu_") and fn.endswith((".part", "_ioscompat.mp4", ".mkv", ".ytdl", ".srt", ".vtt", ".ass")):
                 fp = os.path.join(OUT_DIR, fn)
                 if os.path.isfile(fp):
                     os.remove(fp)
@@ -362,9 +365,12 @@ def _execute_download_job(vu_srv, url, quality, options):
                 _print_result_summary(pc_job, time.time() - t0)
                 return
             if pc_job and pc_job.get("error"):
-                print(f"  [PC GPU bao loi: {pc_job.get('error')} -> Chuyen ve iPhone tu xu ly]")
+                print(f"  [PC GPU bao loi: {pc_job.get('error')} -> Chuyen ve iPhone 0s an toan]")
         except Exception as exc:
-            print(f"  [Mat ket noi PC GPU ({exc}) -> Chuyen ve iPhone tu xu ly]")
+            print(f"  [Mat ket noi PC GPU ({exc}) -> Chuyen ve iPhone 0s an toan]")
+        # Never stall iPhone CPU for hours if PC disconnected mid-way unless user explicitly forced on-device 4K transcode
+        if not options.get("force_ios_4k", False):
+            options = dict(options, allow_uhd_transcode=False, fast_0s=True)
 
     job_id = str(uuid.uuid4())[:8]
     vu_srv.JOBS[job_id] = {
@@ -405,12 +411,16 @@ def run_cli():
     _cleanup_stale_temps()
     original_video = ("--original-video" in sys.argv) or ("--vlc" in sys.argv)
     vu_srv = _load_server_engine()
+    pc_live = _find_pc_gpu_server()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.2 — iPhone a-Shell")
-    print(f"  Engine: yt-dlp {eng_ver} (4K/60fps MP4 Tep & Kho Anh)")
-    print("  Che do VLC/Outplayer (VP9/AV1)" if original_video else "  Mac dinh [1] Best Quality 4K MP4 (Tu dong GPU PC neu co)")
-    print("  Song ngu Viet+Anh · Da Sub · No-Overlap · VideoToolbox")
+    print("  VU DOWNLOADER FINAL v5.3 — iPhone a-Shell")
+    print(f"  Engine: yt-dlp {eng_ver} (Chuan 0s · Khong treo may)")
+    if pc_live:
+        print(f"  PC GPU: SAN SANG ({pc_live}) -> 4K Camera Roll ~2 phut!")
+    else:
+        print("  PC GPU: DANG TAT (Che do iPhone doc lap 0s sieu nhanh)")
+    print("  Song ngu Viet+Anh · Da Sub · No-Overlap")
     print("=" * 52)
 
     while True:
@@ -435,54 +445,66 @@ def run_cli():
             print("Link khong hop le, thu lai!")
             continue
 
+        pc_live = _find_pc_gpu_server()
+        default_opts = {
+            "dual_audio": True,
+            "audio_mode": "dual",
+            "sub_mode": "embed",
+            "sub_langs": "vi,en",
+            "sub_format": "srt",
+            "auto_subs": True,
+        }
+
         print("\nChon che do nhanh:")
-        print("  [1] Toi da 4K/2K/60fps Best Quality (.mp4 · Tep & Camera Roll · GPU PC / VideoToolbox) [Mac dinh]")
-        print("  [2] 1080p FHD Sieu toc 0s (.mp4 · Khong cho chuyen ma · Tep & Camera Roll)")
-        print("  [3] Tuy chinh chi tiet (2K / 720p / MP3 / FLAC / Chi Sub)")
-        print("  [4] Ban goc 4K VP9/AV1 0s cho VLC/Outplayer (KHONG mo duoc trong Tep/Kho Anh)")
+        if pc_live:
+            print("  [1] Toi da 4K/60fps Camera Roll (.mp4 · PC GPU ~1-3 phut -> Tep & Anh) [Mac dinh]")
+            print("  [2] 1080p FHD 0s ngay tren iPhone (.mp4 · Tep & Camera Roll)")
+            print("  [3] Tuy chinh chi tiet (2K / 720p / MP3 / FLAC / Chi Sub)")
+            print("  [4] Ban goc 4K VP9/AV1 0s (Mo bang VLC / Outplayer)")
+        else:
+            print("  [1] Chuan Tep & Camera Roll NHANH 0s (.mp4 ~1-2 phut · YT 1080p / TT-IG Max) [Mac dinh]")
+            print("  [2] Dung 4K/60fps NGUYEN BAN 0s (~2 phut · Mo bang VLC/Outplayer, Anh khong doc VP9)")
+            print("  [3] Tuy chinh chi tiet (720p / 480p / MP3 / FLAC / Chi Sub)")
+            print("  [4] Ep iPhone tu chuyen ma 4K -> Camera Roll (CANH BAO: Rat lau neu video > 2 phut!)")
         mode_c = input("Nhap so (mac dinh 1): ").strip() or "1"
 
         use_original_video = original_video
         fast_0s = False
+        allow_uhd = False
+        force_ios_4k = False
 
         if mode_c == "3":
             quality, options = _prompt_custom_options()
+            if not pc_live:
+                fast_0s = True
         elif mode_c == "2":
-            quality = "1080"
-            fast_0s = True
-            options = {
-                "dual_audio": True,
-                "audio_mode": "dual",
-                "sub_mode": "embed",
-                "sub_langs": "vi,en",
-                "sub_format": "srt",
-                "auto_subs": True,
-            }
+            options = dict(default_opts)
+            if pc_live:
+                quality = "1080"
+                fast_0s = True
+            else:
+                quality = "max"
+                use_original_video = True
         elif mode_c == "4":
             quality = "max"
-            use_original_video = True
-            options = {
-                "dual_audio": True,
-                "audio_mode": "dual",
-                "sub_mode": "embed",
-                "sub_langs": "vi,en",
-                "sub_format": "srt",
-                "auto_subs": True,
-            }
+            options = dict(default_opts)
+            if pc_live:
+                use_original_video = True
+            else:
+                allow_uhd = True
+                force_ios_4k = True
         else:
             quality = "max"
-            options = {
-                "dual_audio": True,
-                "audio_mode": "dual",
-                "sub_mode": "embed",
-                "sub_langs": "vi,en",
-                "sub_format": "srt",
-                "auto_subs": True,
-            }
+            options = dict(default_opts)
+            if pc_live and not use_original_video:
+                allow_uhd = True
+            else:
+                fast_0s = True
 
         options["original_video"] = use_original_video
         options["fast_0s"] = fast_0s
-        options["allow_uhd_transcode"] = (not use_original_video) and (not fast_0s)
+        options["allow_uhd_transcode"] = allow_uhd
+        options["force_ios_4k"] = force_ios_4k
         _execute_download_job(vu_srv, url, quality, options)
 
 
@@ -495,7 +517,7 @@ def _open_safari_soon():
 
 
 def run_auto(raw_arg=""):
-    """1-cham tu dong (App (3) -> Apple Shortcut 'VU 4K iPhone'): tu dong 4K GPU PC hoac iPhone VideoToolbox."""
+    """1-cham tu dong (App (3) -> Apple Shortcut 'VU 4K iPhone'): PC GPU 4K hoac iPhone 0s nhanh chong."""
     eng_ver = _ensure_ytdlp()
     _cleanup_stale_temps()
     vu_srv = _load_server_engine()
@@ -512,6 +534,8 @@ def run_auto(raw_arg=""):
     sub_langs = (parts[4] if len(parts) > 4 and parts[4] else "vi,en")
 
     use_orig = ("--original-video" in sys.argv) or ("--vlc" in sys.argv)
+    force_4k = ("--force-ios-4k" in sys.argv)
+    pc_live = bool(_find_pc_gpu_server())
     options = {
         "dual_audio": (audio_mode == "dual"),
         "audio_mode": audio_mode,
@@ -520,12 +544,13 @@ def run_auto(raw_arg=""):
         "sub_format": "srt",
         "auto_subs": True,
         "original_video": use_orig,
-        "fast_0s": False,
-        "allow_uhd_transcode": not use_orig,
+        "fast_0s": (not use_orig) and (not pc_live) and (not force_4k),
+        "allow_uhd_transcode": (not use_orig) and (pc_live or force_4k),
+        "force_ios_4k": force_4k,
     }
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.2 — iPhone AUTO 4K MP4")
+    print("  VU DOWNLOADER FINAL v5.3 — iPhone AUTO MP4")
     print(f"  Engine: yt-dlp {eng_ver}")
     print(f"  Link: {url[:68]}")
     print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs})")
@@ -539,7 +564,7 @@ def run_web():
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.2 — Web UI tren iPhone")
+    print("  VU DOWNLOADER FINAL v5.3 — Web UI tren iPhone")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)

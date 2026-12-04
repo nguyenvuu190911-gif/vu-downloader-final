@@ -426,6 +426,13 @@ def _mp4_has_clean_faststart(filepath):
         return False
 
 
+def _parse_hms_duration(val):
+    m = re.match(r"^\s*(\d+):(\d+):(\d+(?:\.\d+)?)", str(val or ""))
+    if m:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return 0.0
+
+
 def _probe_media_info(filepath):
     """Return (video_codec, audio_codec, width, height, duration_sec) via ffprobe (or ffmpeg fallback)."""
     ffprobe_exe = _find_ffprobe_exe()
@@ -434,7 +441,7 @@ def _probe_media_info(filepath):
     try:
         res = subprocess.run(
             [ffprobe_exe, "-v", "error",
-             "-show_entries", "format=duration:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height",
+             "-show_entries", "format=duration:stream=codec_type,codec_name,codec_tag_string,pix_fmt,width,height:stream_tags=DURATION,duration",
              "-of", "json", filepath],
             capture_output=True, text=True, timeout=20, creationflags=creationflags
         )
@@ -445,6 +452,11 @@ def _probe_media_info(filepath):
             except Exception:
                 duration = 0.0
             for s in info.get("streams", []):
+                if duration <= 0.0:
+                    tags = s.get("tags") or {}
+                    for tk in ("DURATION", "duration"):
+                        if tags.get(tk):
+                            duration = max(duration, _parse_hms_duration(tags.get(tk)))
                 if s.get("codec_type") == "video" and not v_codec:
                     v_codec = (s.get("codec_name") or "").lower()
                     v_tag = (s.get("codec_tag_string") or "").lower()
@@ -459,10 +471,11 @@ def _probe_media_info(filepath):
                     a_codec = (s.get("codec_name") or "").lower()
     except Exception:
         pass
-    if not v_codec:
+    if (not v_codec) or duration <= 0.0:
         vc2, ac2, w2, h2, d2, _ = _probe_via_ffmpeg_stderr(filepath)
-        if vc2:
-            return vc2, ac2 or a_codec, w2 or width, h2 or height, d2 or duration
+        if vc2 or not v_codec:
+            return vc2 or v_codec, ac2 or a_codec, w2 or width, h2 or height, d2 or duration
+        duration = d2 or duration
     return v_codec, a_codec, width, height, duration
 
 
@@ -614,36 +627,79 @@ def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False, fps=0.0):
 
 def _run_ffmpeg_with_progress(cmd, cwd, duration_sec, job, label):
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    full_cmd = [cmd[0], "-loglevel", "error", "-progress", "pipe:1", "-nostats"] + cmd[1:]
+    full_cmd = [cmd[0], "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1", "-nostats"] + cmd[1:]
     proc = subprocess.Popen(
         full_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", creationflags=creationflags
+        text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=creationflags
     )
-    watchdog = threading.Timer(14400 if IS_IOS_ON_DEVICE else 7200, proc.kill)
-    watchdog.daemon = True
-    watchdog.start()
+    out_candidate = ""
+    if cmd and cmd[-1] and not cmd[-1].startswith("-"):
+        out_candidate = cmd[-1] if os.path.isabs(cmd[-1]) else os.path.join(cwd, cmd[-1])
+    last_activity = [time.time()]
+    last_out_size = [-1]
+    last_us = [-1]
+    stalled = [False]
+    stop_evt = threading.Event()
+    stall_limit = 120.0 if IS_IOS_ON_DEVICE else 600.0
+    max_wall = 1800.0 if IS_IOS_ON_DEVICE else 7200.0
+    started_at = time.time()
+
+    def _watch_progress():
+        while not stop_evt.wait(2.0):
+            if proc.poll() is not None:
+                return
+            now = time.time()
+            if out_candidate and os.path.isfile(out_candidate):
+                try:
+                    sz = os.path.getsize(out_candidate)
+                    if sz > last_out_size[0]:
+                        last_out_size[0] = sz
+                        last_activity[0] = now
+                except OSError:
+                    pass
+            if (now - last_activity[0] > stall_limit) or (now - started_at > max_wall):
+                stalled[0] = True
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                return
+
+    watcher = threading.Thread(target=_watch_progress, daemon=True)
+    watcher.start()
     diagnostics = []
     try:
         for line in proc.stdout:
             line = line.strip()
             if line and not re.match(r"^\w+\s*=", line):
                 diagnostics[:] = [*diagnostics[-3:], line[:300]]
-            if line.startswith("out_time_us=") and duration_sec > 0 and job:
+            if line.startswith("out_time_us=") and job:
                 try:
                     us = int(line.split("=", 1)[1])
                 except ValueError:
                     continue
-                pct = min(99, max(1, int((us / (duration_sec * 1_000_000.0)) * 100)))
-                job["status"] = "converting"
-                job["progress"] = f"{label} ({pct}%)"
+                if us > last_us[0]:
+                    last_us[0] = us
+                    last_activity[0] = time.time()
+                if duration_sec > 0:
+                    pct = min(99, max(1, int((us / (duration_sec * 1_000_000.0)) * 100)))
+                    job["status"] = "converting"
+                    job["progress"] = f"{label} ({pct}%)"
+                elif us > 0:
+                    sec = int(us / 1_000_000)
+                    job["status"] = "converting"
+                    job["progress"] = f"{label} ({sec // 60:02d}:{sec % 60:02d})"
         rc = proc.wait()
+        if stalled[0]:
+            diagnostics.append(f"Tự hủy do quá chậm/treo ({int(stall_limit)}s không tiến triển)")
+            rc = rc or 124
         if rc and job is not None and IS_IOS_ON_DEVICE:
             encoder = cmd[cmd.index("-c:v") + 1] if "-c:v" in cmd else "ffmpeg"
             detail = " | ".join(diagnostics) or f"FFmpeg thoát với mã {rc}"
             job.setdefault("conversion_errors", []).append(f"{encoder}: {detail}")
         return rc
     finally:
-        watchdog.cancel()
+        stop_evt.set()
 
 
 def _get_ffmpeg_exe():
@@ -766,7 +822,7 @@ def _ios_native_video_flags(ffmpeg_exe, width, height):
         ])
     if "libx264" in available:
         lvl = "5.1" if pixels > (1920 * 1080 * 1.15) else "4.1"
-        flags.append(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
+        flags.append(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "19", "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
     return flags
 
 
@@ -1032,7 +1088,11 @@ def run_phone_download_worker(job_id, url, quality, options=None):
     options = options or {}
     native_video = bool(options.get("native_video", False)) or (IS_IOS_ON_DEVICE and not options.get("original_video", False))
     fast_0s = bool(options.get("fast_0s", False))
-    allow_uhd_transcode = bool(options.get("allow_uhd_transcode", native_video and not fast_0s))
+    # Never auto-start multi-hour 4K VP9/AV1 CPU transcode on iPhone unless explicitly requested via force/allow_uhd_transcode.
+    default_uhd_transcode = (not IS_IOS_ON_DEVICE) and native_video and (not fast_0s)
+    allow_uhd_transcode = bool(options.get("allow_uhd_transcode", default_uhd_transcode))
+    if IS_IOS_ON_DEVICE and options.get("allow_uhd_transcode") is True and fast_0s:
+        allow_uhd_transcode = False
     dual_audio = bool(options.get("dual_audio", False))
     audio_mode = str(options.get("audio_mode") or ("dual" if dual_audio else "original")).lower()
     if audio_mode not in ("original", "vi", "dual"):
@@ -1223,9 +1283,9 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             if native_video:
                 # Keep the chosen resolution first (4K/60fps > 1080p), then prefer Apple-native codecs when tied.
                 sort_spec = f"{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
-                # On Cloud Free (0.5 vCPU), fast_0s mode, or <=1080p targets, prefer H.264/HEVC first (0s remux).
-                # When user requests 4K/2K ("max", "2160", "1440") on PC or iPhone a-Shell, download TRUE 4K/2K best quality!
-                if CLOUD_MODE or fast_0s or not uhd_target:
+                # On Cloud Free, fast_0s, <=1080p, or iPhone standalone without allow_uhd_transcode:
+                # prefer Apple-native H.264/HEVC first (0s remux) so iPhone never stalls hours CPU-encoding 4K VP9/AV1!
+                if CLOUD_MODE or fast_0s or (not uhd_target) or (IS_IOS_ON_DEVICE and not allow_uhd_transcode):
                     fmt = f"{_native_source_selector(raw_fmt)}/{raw_fmt}"
             elif is_yt:
                 # proto before br -> fast direct HTTPS streams (313 4K / 137 1080p) instead of slow m3u8_native fragments (625/270)
@@ -1896,7 +1956,7 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 "native_video": bool(data.get("native_video", False)),
                 "fast_0s": bool(data.get("fast_0s", False)),
                 "original_video": bool(data.get("original_video", False)),
-                "allow_uhd_transcode": bool(data.get("allow_uhd_transcode", True)),
+                "allow_uhd_transcode": bool(data.get("allow_uhd_transcode", not IS_IOS_ON_DEVICE)),
                 "dual_audio": bool(data.get("dual_audio", False)),
                 "audio_mode": str(data.get("audio_mode") or ("dual" if data.get("dual_audio") else "original")).lower(),
                 "sub_mode": str(data.get("sub_mode", "none")).lower(),
