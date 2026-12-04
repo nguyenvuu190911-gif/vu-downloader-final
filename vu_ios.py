@@ -1,12 +1,15 @@
 """
-VU DOWNLOADER FINAL v5.1 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
-Chay 100% doc lap bang chinh mang 4G/Wi-Fi cua iPhone (iPhone 8 / iPhone 12+) — KHONG CAN BAT PC!
+VU DOWNLOADER FINAL v5.2 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
+Chay doc lap bang mang 4G/Wi-Fi cua iPhone HOAC tu dong nho GPU PC neu cung Wi-Fi!
 
-Mac dinh LUON tai chuan MP4 (H.264/HEVC + AAC +faststart) mo ngay trong Tep & luu thang Camera Roll:
+Mac dinh [1] LUON tai 4K/60fps Best Quality chuan MP4 (H.264/HEVC + AAC +faststart) cho Tep & Camera Roll:
     python vu_ios.py
 
 Che do Web giao dien giong App (http://127.0.0.1:7788/):
     python vu_ios.py --web
+
+Luu IP PC neu doi mang Wi-Fi:
+    python vu_ios.py --pc 192.168.1.50
 
 Giu ban goc VP9/AV1 cho app ngoai (VLC / Outplayer — KHONG luu duoc Camera Roll):
     python vu_ios.py --vlc
@@ -15,6 +18,7 @@ Cap nhat code & yt-dlp nightly moi nhat tu Cloud:
     python vu_ios.py --update
 """
 import importlib.util
+import json
 import os
 import re
 import runpy
@@ -22,13 +26,164 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 
 OUT_DIR = os.path.expanduser("~/Documents/VuDownloads")
 PWA_DIR = os.path.expanduser("~/Documents/vu_pwa")
+PC_HOST_FILE = os.path.join(PWA_DIR, "pc_host.json")
+DEFAULT_PC_HOSTS = ("http://192.168.11.2:7788", "http://DESKTOP-HP71OCG.local:7788")
 BASE_URL = "https://vu-downloader-final.onrender.com"
 os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(PWA_DIR, exist_ok=True)
+
+
+def _normalize_pc_origin(raw):
+    val = (raw or "").strip().rstrip("/")
+    if not val:
+        return ""
+    if not val.startswith(("http://", "https://")):
+        val = "http://" + val
+    parsed = urllib.parse.urlparse(val)
+    if parsed.port is None:
+        val = f"{parsed.scheme}://{parsed.netloc}:7788"
+    return val
+
+
+def _save_pc_host(raw):
+    origin = _normalize_pc_origin(raw)
+    if not origin:
+        return ""
+    hosts = [origin] + [h for h in _pc_candidate_urls() if h != origin]
+    try:
+        with open(PC_HOST_FILE, "w", encoding="utf-8") as f:
+            json.dump({"hosts": hosts[:5]}, f, indent=2)
+    except OSError:
+        pass
+    return origin
+
+
+def _pc_candidate_urls():
+    seen = []
+    try:
+        if os.path.isfile(PC_HOST_FILE):
+            with open(PC_HOST_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for item in data.get("hosts", []):
+                norm = _normalize_pc_origin(item)
+                if norm and norm not in seen:
+                    seen.append(norm)
+    except Exception:
+        pass
+    for item in DEFAULT_PC_HOSTS:
+        norm = _normalize_pc_origin(item)
+        if norm and norm not in seen:
+            seen.append(norm)
+    return seen
+
+
+def _find_pc_gpu_server():
+    """Return active PC LAN URL if Vu Downloader Final is reachable on Wi-Fi, else None."""
+    if "--no-pc" in sys.argv:
+        return None
+    for base in _pc_candidate_urls():
+        try:
+            req = urllib.request.Request(f"{base}/api/ping")
+            with urllib.request.urlopen(req, timeout=0.8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if data.get("status") == "ok" and not data.get("cloud_mode") and not data.get("ios_on_device"):
+                return base
+        except Exception:
+            continue
+    return None
+
+
+def _stream_download_file(full_url, dest_path, label="Tai ve iPhone"):
+    tmp_path = dest_path + ".part"
+    req = urllib.request.Request(full_url)
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        last_pct = -5
+        with open(tmp_path, "wb") as out:
+            while True:
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                if total > 0:
+                    pct = int((done / total) * 100)
+                    if pct >= last_pct + 5 or pct == 100:
+                        print(f"  [{label}] {pct}% ({done / 1048576:.1f}/{total / 1048576:.1f} MB)", flush=True)
+                        last_pct = pct
+    os.replace(tmp_path, dest_path)
+
+
+def _run_via_pc_gpu(pc_url, url, quality, options):
+    """Run 4K download + GPU encode on PC over Wi-Fi, then save MP4 (+SRT) into iPhone VuDownloads."""
+    payload = json.dumps({
+        "url": url,
+        "quality": quality,
+        "native_video": not options.get("original_video", False),
+        "fast_0s": bool(options.get("fast_0s", False)),
+        "original_video": bool(options.get("original_video", False)),
+        "allow_uhd_transcode": True,
+        "dual_audio": bool(options.get("dual_audio", False)),
+        "audio_mode": options.get("audio_mode", "dual"),
+        "sub_mode": options.get("sub_mode", "embed"),
+        "sub_langs": options.get("sub_langs", "vi,en"),
+        "sub_format": options.get("sub_format", "srt"),
+        "auto_subs": bool(options.get("auto_subs", True)),
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{pc_url}/api/prepare_phone_download",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        init_res = json.loads(resp.read().decode("utf-8"))
+    if init_res.get("status") != "success" or not init_res.get("job_id"):
+        return None
+
+    job_id = init_res["job_id"]
+    t0 = time.time()
+    last_line = ""
+    while True:
+        with urllib.request.urlopen(f"{pc_url}/api/job_status?id={job_id}", timeout=15) as resp:
+            j = json.loads(resp.read().decode("utf-8"))
+        st = j.get("status", "...")
+        if st in ("done", "error", "not_found"):
+            break
+        spd = j.get("speed", "") if st == "downloading" else ""
+        line = f"  [PC GPU · {time.time() - t0:5.1f}s] {st} · {j.get('progress', '')} {spd}".strip()
+        if line != last_line:
+            print(line, flush=True)
+            last_line = line
+        time.sleep(1.2)
+
+    if j.get("status") != "done" or not j.get("file_url"):
+        return j
+
+    fname = j.get("filename") or f"video_{job_id}.mp4"
+    dest = os.path.join(OUT_DIR, fname)
+    if os.path.exists(dest):
+        stem, ext = os.path.splitext(dest)
+        dest = f"{stem} ({job_id}){ext}"
+    print(f"  Dang chep tu PC GPU sang iPhone VuDownloads ({os.path.basename(dest)})...", flush=True)
+    _stream_download_file(f"{pc_url}{j['file_url']}", dest, label="PC -> iPhone")
+    j["filename"] = os.path.basename(dest)
+    j["file_size"] = os.path.getsize(dest) if os.path.isfile(dest) else j.get("file_size", 0)
+
+    if j.get("sub_file_url") and j.get("sub_filename"):
+        sub_dest = os.path.join(OUT_DIR, j["sub_filename"])
+        try:
+            _stream_download_file(f"{pc_url}{j['sub_file_url']}", sub_dest, label="Sub -> iPhone")
+        except Exception:
+            pass
+    return j
 
 
 def _clean_url(raw):
@@ -166,6 +321,85 @@ def _cleanup_stale_temps():
         pass
 
 
+def _print_result_summary(j, dt):
+    if j.get("status") == "done":
+        mb = round((j.get("file_size") or 0) / (1024 * 1024), 1)
+        print("\n" + "=" * 52)
+        result = "DA TAI BAN GOC" if j.get("photos_compatible") is False else "XONG"
+        print(f"{result} TRONG {dt:.1f}s!")
+        print(f"  File: {j.get('filename')} ({mb} MB)")
+        if j.get("video_resolution"):
+            print(f"  Chuan: {j.get('video_resolution')} | {j.get('video_codec')}/{j.get('audio_codec')}")
+        if j.get("sub_filename"):
+            print(f"  Sub:  {j.get('sub_filename')}")
+        print("  Vi tri: Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
+        if j.get("photos_compatible") is True:
+            print("  Kho Anh: Mo Tep -> Chia se -> Luu video.")
+            if j.get("original_filename"):
+                print(f"  Ban goc {j.get('original_resolution')}: {j['original_filename']}")
+        elif j.get("photos_compatible") is False:
+            print("  Chua tao duoc ban tuong thich Kho Anh. Ban goc da duoc giu trong Tep.")
+            for error in j.get("conversion_errors", []):
+                print(f"  FFmpeg: {error}")
+        elif (j.get("video_codec") or "").lower() in ("vp9", "av1", "av01"):
+            print("  Mo ban goc bang trinh phat ho tro VP9/AV1, vi du VLC / Outplayer.")
+        print("=" * 52)
+    else:
+        print(f"\n[LOI]: {j.get('error') or 'Khong tai duoc video nay'}")
+
+
+def _execute_download_job(vu_srv, url, quality, options):
+    t0 = time.time()
+    use_pc = (not options.get("fast_0s", False)) and (not options.get("original_video", False)) and (
+        quality in ("max", "2160", "1440")
+    )
+    pc_url = _find_pc_gpu_server() if use_pc else None
+    if pc_url:
+        print(f"\n⚡ Phat hien PC GPU ({pc_url}) -> Tai 4K + Encode GPU sieu nhanh...")
+        try:
+            pc_job = _run_via_pc_gpu(pc_url, url, quality, options)
+            if pc_job and pc_job.get("status") == "done":
+                _print_result_summary(pc_job, time.time() - t0)
+                return
+            if pc_job and pc_job.get("error"):
+                print(f"  [PC GPU bao loi: {pc_job.get('error')} -> Chuyen ve iPhone tu xu ly]")
+        except Exception as exc:
+            print(f"  [Mat ket noi PC GPU ({exc}) -> Chuyen ve iPhone tu xu ly]")
+
+    job_id = str(uuid.uuid4())[:8]
+    vu_srv.JOBS[job_id] = {
+        "id": job_id,
+        "url": url,
+        "quality": quality,
+        "options": options,
+        "status": "queued",
+        "progress": "0%",
+        "created_at": time.time(),
+    }
+
+    print(f"\nBat dau xu ly tren iPhone [{quality.upper()} | {options['audio_mode']} | sub:{options['sub_mode']}]...")
+    t0 = time.time()
+    worker = threading.Thread(
+        target=vu_srv.run_phone_download_worker,
+        args=(job_id, url, quality, options),
+        daemon=True,
+    )
+    worker.start()
+
+    last_line = ""
+    while worker.is_alive():
+        j = vu_srv.JOBS.get(job_id, {})
+        st = j.get("status", "...")
+        spd = j.get("speed", "") if st == "downloading" else ""
+        line = f"  [{time.time() - t0:5.1f}s] {st} · {j.get('progress', '')} {spd}".strip()
+        if line != last_line:
+            print(line, flush=True)
+            last_line = line
+        time.sleep(1.0)
+
+    _print_result_summary(vu_srv.JOBS.get(job_id, {}), time.time() - t0)
+
+
 def run_cli():
     eng_ver = _ensure_ytdlp()
     _cleanup_stale_temps()
@@ -173,11 +407,10 @@ def run_cli():
     vu_srv = _load_server_engine()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.1 — iPhone a-Shell")
-    print(f"  Engine: yt-dlp {eng_ver} (Chuan MP4 Tep & Kho Anh)")
-    print("  Che do VLC/Outplayer (VP9/AV1)" if original_video else "  Mac dinh [1] Max chuan MP4 Phat ngay Tep & Kho Anh")
-    print("  Mang 4G/Wi-Fi iPhone · Khong lo iOS treo nen")
-    print("  Song ngu Viet+Anh · Da Sub · No-Overlap · 0s Remux")
+    print("  VU DOWNLOADER FINAL v5.2 — iPhone a-Shell")
+    print(f"  Engine: yt-dlp {eng_ver} (4K/60fps MP4 Tep & Kho Anh)")
+    print("  Che do VLC/Outplayer (VP9/AV1)" if original_video else "  Mac dinh [1] Best Quality 4K MP4 (Tu dong GPU PC neu co)")
+    print("  Song ngu Viet+Anh · Da Sub · No-Overlap · VideoToolbox")
     print("=" * 52)
 
     while True:
@@ -203,18 +436,20 @@ def run_cli():
             continue
 
         print("\nChon che do nhanh:")
-        print("  [1] Toi da Chuan iPhone (.mp4 · Phat ngay Tep & Luu Camera Roll · 2 tieng + Sub vi,en) [Mac dinh]")
-        print("  [2] 1080p FHD Nhanh & Nhe (.mp4 · Phat ngay Tep & Luu Camera Roll)")
-        print("  [3] Tuy chinh chi tiet (MP3 / FLAC / Chi Sub / Chon ngon ngu)")
-        print("  [4] Ban goc 4K VP9/AV1 cho VLC/Outplayer (KHONG mo duoc trong Tep/Kho Anh)")
+        print("  [1] Toi da 4K/2K/60fps Best Quality (.mp4 · Tep & Camera Roll · GPU PC / VideoToolbox) [Mac dinh]")
+        print("  [2] 1080p FHD Sieu toc 0s (.mp4 · Khong cho chuyen ma · Tep & Camera Roll)")
+        print("  [3] Tuy chinh chi tiet (2K / 720p / MP3 / FLAC / Chi Sub)")
+        print("  [4] Ban goc 4K VP9/AV1 0s cho VLC/Outplayer (KHONG mo duoc trong Tep/Kho Anh)")
         mode_c = input("Nhap so (mac dinh 1): ").strip() or "1"
 
         use_original_video = original_video
+        fast_0s = False
 
         if mode_c == "3":
             quality, options = _prompt_custom_options()
         elif mode_c == "2":
             quality = "1080"
+            fast_0s = True
             options = {
                 "dual_audio": True,
                 "audio_mode": "dual",
@@ -246,63 +481,9 @@ def run_cli():
             }
 
         options["original_video"] = use_original_video
-        job_id = str(uuid.uuid4())[:8]
-        vu_srv.JOBS[job_id] = {
-            "id": job_id,
-            "url": url,
-            "quality": quality,
-            "options": options,
-            "status": "queued",
-            "progress": "0%",
-            "created_at": time.time(),
-        }
-
-        print(f"\nBat dau xu ly [{quality.upper()} | {options['audio_mode']} | sub:{options['sub_mode']}]...")
-        t0 = time.time()
-        worker = threading.Thread(
-            target=vu_srv.run_phone_download_worker,
-            args=(job_id, url, quality, options),
-            daemon=True,
-        )
-        worker.start()
-
-        last_line = ""
-        while worker.is_alive():
-            j = vu_srv.JOBS.get(job_id, {})
-            st = j.get("status", "...")
-            spd = j.get("speed", "") if st == "downloading" else ""
-            line = f"  [{time.time() - t0:5.1f}s] {st} · {j.get('progress', '')} {spd}".strip()
-            if line != last_line:
-                print(line, flush=True)
-                last_line = line
-            time.sleep(1.0)
-
-        j = vu_srv.JOBS.get(job_id, {})
-        dt = time.time() - t0
-        if j.get("status") == "done":
-            mb = round((j.get("file_size") or 0) / (1024 * 1024), 1)
-            print("\n" + "=" * 52)
-            result = "DA TAI BAN GOC" if j.get("photos_compatible") is False else "XONG"
-            print(f"{result} TRONG {dt:.1f}s!")
-            print(f"  File: {j.get('filename')} ({mb} MB)")
-            if j.get("video_resolution"):
-                print(f"  Chuan: {j.get('video_resolution')} | {j.get('video_codec')}/{j.get('audio_codec')}")
-            if j.get("sub_filename"):
-                print(f"  Sub:  {j.get('sub_filename')}")
-            print("  Vi tri: Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
-            if j.get("photos_compatible") is True:
-                print("  Kho Anh: Mo Tep -> Chia se -> Luu video.")
-                if j.get("original_filename"):
-                    print(f"  Ban goc {j.get('original_resolution')}: {j['original_filename']}")
-            elif j.get("photos_compatible") is False:
-                print("  Chua tao duoc ban tuong thich Kho Anh. Ban goc da duoc giu trong Tep.")
-                for error in j.get("conversion_errors", []):
-                    print(f"  FFmpeg: {error}")
-            elif (j.get("video_codec") or "").lower() in ("vp9", "av1", "av01"):
-                print("  Mo ban goc bang trinh phat ho tro VP9/AV1, vi du VLC / Outplayer.")
-            print("=" * 52)
-        else:
-            print(f"\n[LOI]: {j.get('error') or 'Khong tai duoc video nay'}")
+        options["fast_0s"] = fast_0s
+        options["allow_uhd_transcode"] = (not use_original_video) and (not fast_0s)
+        _execute_download_job(vu_srv, url, quality, options)
 
 
 def _open_safari_soon():
@@ -314,7 +495,7 @@ def _open_safari_soon():
 
 
 def run_auto(raw_arg=""):
-    """1-cham tu dong (App (3) -> Apple Shortcut 'VU 4K iPhone'): khong hoi lai, khong can cookies, 0s remux."""
+    """1-cham tu dong (App (3) -> Apple Shortcut 'VU 4K iPhone'): tu dong 4K GPU PC hoac iPhone VideoToolbox."""
     eng_ver = _ensure_ytdlp()
     _cleanup_stale_temps()
     vu_srv = _load_server_engine()
@@ -330,6 +511,7 @@ def run_auto(raw_arg=""):
     sub_mode = (parts[3] if len(parts) > 3 and parts[3] else "embed").lower()
     sub_langs = (parts[4] if len(parts) > 4 and parts[4] else "vi,en")
 
+    use_orig = ("--original-video" in sys.argv) or ("--vlc" in sys.argv)
     options = {
         "dual_audio": (audio_mode == "dual"),
         "audio_mode": audio_mode,
@@ -337,65 +519,18 @@ def run_auto(raw_arg=""):
         "sub_langs": sub_langs,
         "sub_format": "srt",
         "auto_subs": True,
-        "original_video": ("--original-video" in sys.argv) or ("--vlc" in sys.argv),
+        "original_video": use_orig,
+        "fast_0s": False,
+        "allow_uhd_transcode": not use_orig,
     }
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.1 — iPhone AUTO MP4")
-    print(f"  Engine: yt-dlp {eng_ver} · Khong can PC/Cookies")
+    print("  VU DOWNLOADER FINAL v5.2 — iPhone AUTO 4K MP4")
+    print(f"  Engine: yt-dlp {eng_ver}")
     print(f"  Link: {url[:68]}")
-    print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs}) | 0s remux")
+    print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs})")
     print("=" * 52)
-
-    job_id = str(uuid.uuid4())[:8]
-    vu_srv.JOBS[job_id] = {
-        "id": job_id,
-        "url": url,
-        "quality": quality,
-        "options": options,
-        "status": "queued",
-        "progress": "0%",
-        "created_at": time.time(),
-    }
-    t0 = time.time()
-    worker = threading.Thread(
-        target=vu_srv.run_phone_download_worker,
-        args=(job_id, url, quality, options),
-        daemon=True,
-    )
-    worker.start()
-
-    last_line = ""
-    while worker.is_alive():
-        j = vu_srv.JOBS.get(job_id, {})
-        st = j.get("status", "...")
-        spd = j.get("speed", "") if st == "downloading" else ""
-        line = f"  [{time.time() - t0:5.1f}s] {st} · {j.get('progress', '')} {spd}".strip()
-        if line != last_line:
-            print(line, flush=True)
-            last_line = line
-        time.sleep(1.0)
-
-    j = vu_srv.JOBS.get(job_id, {})
-    dt = time.time() - t0
-    if j.get("status") == "done":
-        mb = round((j.get("file_size") or 0) / (1024 * 1024), 1)
-        dur = j.get("duration_sec") or 0
-        print("\n" + "=" * 52)
-        print(f"XONG TRONG {dt:.1f}s!")
-        print(f"  File: {j.get('filename')} ({mb} MB)")
-        if j.get("video_resolution"):
-            print(f"  Chuan: {j.get('video_resolution')} | {j.get('video_codec')}/{j.get('audio_codec')}")
-        if j.get("sub_filename"):
-            print(f"  Sub:  {j.get('sub_filename')}")
-        print("  Vi tri: Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
-        if dur > 900:
-            print(f"  Video dai ({int(dur // 60)} phut > 15 phut): Da luu ban BEST QUALITY trong Tep -> Cham Chia se -> Luu video (hoac mo bang VLC/Outplayer neu 4K VP9).")
-        else:
-            print("  Mo Tep -> Chia se -> Luu video ve Kho Anh (hoac mo VLC/Outplayer neu 4K VP9).")
-        print("=" * 52)
-    else:
-        print(f"\n[LOI]: {j.get('error') or 'Khong tai duoc video nay'}")
+    _execute_download_job(vu_srv, url, quality, options)
 
 
 def run_web():
@@ -404,7 +539,7 @@ def run_web():
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.1 — Web UI tren iPhone")
+    print("  VU DOWNLOADER FINAL v5.2 — Web UI tren iPhone")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)
@@ -415,6 +550,11 @@ def run_web():
 if __name__ == "__main__":
     if "-h" in sys.argv or "--help" in sys.argv:
         print((__doc__ or "").strip())
+    elif "--pc" in sys.argv:
+        idx = sys.argv.index("--pc")
+        raw_pc = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""
+        saved = _save_pc_host(raw_pc)
+        print(f"Da luu PC GPU server: {saved}" if saved else "Cach dung: python vu_ios.py --pc 192.168.11.2")
     elif "--auto" in sys.argv:
         idx = sys.argv.index("--auto")
         arg_val = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""

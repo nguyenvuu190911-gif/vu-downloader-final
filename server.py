@@ -538,11 +538,34 @@ def _detect_hw_encoders(ffmpeg_exe):
     return _HW_ENCODER_CACHE
 
 
+def _probe_fps(filepath):
+    """Best-effort frame rate probe (used to pick HEVC Main@L5.1 for 4K60 on AMD AMF)."""
+    ffprobe_exe = _find_ffprobe_exe()
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        r = subprocess.run(
+            [ffprobe_exe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json", filepath],
+            capture_output=True, text=True, timeout=10, creationflags=creationflags
+        )
+        if r.returncode == 0:
+            for st in json.loads(r.stdout).get("streams", []):
+                for key in ("avg_frame_rate", "r_frame_rate"):
+                    val = str(st.get(key) or "")
+                    if "/" in val:
+                        num, den = val.split("/", 1)
+                        if float(den) > 0:
+                            return float(num) / float(den)
+    except Exception:
+        pass
+    return 0.0
+
+
 def _detect_hw_encoder(ffmpeg_exe):
     return _detect_hw_encoders(ffmpeg_exe)["h264"]
 
 
-def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False):
+def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False, fps=0.0):
     caps = _detect_hw_encoders(ffmpeg_exe)
     pixels = max(1, (width or 1920) * (height or 1080))
     is_uhd = pixels > (1920 * 1080 * 1.15)  # >1080p (2K / 2560p / 4K / 8K)
@@ -557,9 +580,10 @@ def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False):
     else:
         bv, maxr = "2500k", "4M"
 
-    # On AMD GPUs up to 4K (3840x2160), prefer h264_amf (avc1 High L5.1) — 100% universally playable in iOS Files & Photos
-    # without AMD hevc_amf Level 5.2 / AVFoundation quirks. Use hardware HEVC (with Apple-safe main/L5.1) for NVENC/QSV/VT or >4K.
-    use_hw_hevc = is_uhd and caps["hevc"] and not (caps["hevc"] == "hevc_amf" and pixels <= 3840 * 2160 * 1.05 and caps["h264"] == "h264_amf")
+    # On AMD GPUs up to 4K 30fps, prefer h264_amf (avc1 High L5.1); for 4K 60fps (>35fps) or >4K/NVENC/QSV/VT,
+    # use hardware HEVC Main@L5.1 (hvc1) since Apple Photos hardware-decodes 4K60 HEVC cleanly.
+    amf_30fps_ok = (caps["hevc"] == "hevc_amf" and pixels <= 3840 * 2160 * 1.05 and caps["h264"] == "h264_amf" and (fps or 0) <= 35)
+    use_hw_hevc = is_uhd and caps["hevc"] and not amf_30fps_ok
     if use_hw_hevc:
         hevc = caps["hevc"]
         if hevc == "hevc_nvenc":
@@ -595,7 +619,7 @@ def _run_ffmpeg_with_progress(cmd, cwd, duration_sec, job, label):
         full_cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", creationflags=creationflags
     )
-    watchdog = threading.Timer(3600, proc.kill)
+    watchdog = threading.Timer(14400 if IS_IOS_ON_DEVICE else 7200, proc.kill)
     watchdog.daemon = True
     watchdog.start()
     diagnostics = []
@@ -732,7 +756,7 @@ def _ios_native_video_flags(ffmpeg_exe, width, height):
     pixels = width * height
     bitrate = "14M" if pixels >= 5_800_000 else "9M" if pixels >= 2_600_000 else "5M"
     flags = []
-    for encoder, tag in (("hevc_videotoolbox", ["-tag:v", "hvc1"]), ("h264_videotoolbox", [])):
+    for encoder, tag in (("hevc_videotoolbox", ["-tag:v", "hvc1"]), ("h264_videotoolbox", ["-tag:v", "avc1"])):
         if encoder in available:
             flags.append(["-c:v", encoder, "-b:v", bitrate, "-pix_fmt", "yuv420p", *tag])
     if "libkvazaar" in available:
@@ -741,12 +765,13 @@ def _ios_native_video_flags(ffmpeg_exe, width, height):
             "-b:v", bitrate, "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
         ])
     if "libx264" in available:
-        flags.append(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"])
+        lvl = "5.1" if pixels > (1920 * 1080 * 1.15) else "4.1"
+        flags.append(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
     return flags
 
 
 def _ensure_iphone_camera_roll_mp4(
-    filepath, sub_path=None, embed_sub=False, job=None, audio_mode="dual", native_video=False,
+    filepath, sub_path=None, embed_sub=False, job=None, audio_mode="dual", native_video=False, allow_uhd_transcode=False,
 ):
     """Prepare an MP4 while preserving audio and subtitle tracks."""
     ffmpeg_exe = _get_ffmpeg_exe()
@@ -756,10 +781,11 @@ def _ensure_iphone_camera_roll_mp4(
     vp9_or_av1 = v_codec in ("vp9", "av1", "av01")
     is_uhd = ((w_px or 0) * (h_px or 0)) > (1920 * 1080 * 1.15)
     src_bytes = os.path.getsize(filepath) if os.path.isfile(filepath) else 0
-    # Never CPU-re-encode large/long 2K/4K/8K (VP9/AV1) on iPhone CPU or Cloud Free (>125MB or >3min -> instant 0s stream-copy!).
-    # Short <=1080p / <=125MB clips (IG/TikTok/FB Reels) convert cleanly to Apple-native H.264/HEVC for Files & Camera Roll.
+    v_fps = _probe_fps(filepath) if (is_uhd and vp9_or_av1 and not IS_IOS_ON_DEVICE and not CLOUD_MODE) else 0.0
+    # On iPhone, allow 4K/2K VideoToolbox transcoding when user explicitly chose Best Quality 4K Camera Roll (allow_uhd_transcode=True).
     fast_original = IS_IOS_ON_DEVICE and vp9_or_av1 and (
-        (not native_video) or (is_uhd and (src_bytes > 125_000_000 or duration_sec > 180))
+        (not native_video)
+        or (is_uhd and (not allow_uhd_transcode) and (src_bytes > 125_000_000 or duration_sec > 180))
     )
     if not native_video and CLOUD_MODE and vp9_or_av1 and is_uhd and (src_bytes > 125_000_000 or duration_sec > 180):
         fast_original = True
@@ -831,7 +857,7 @@ def _ensure_iphone_camera_roll_mp4(
                 bounds = "2160:3840" if h_px > w_px else "3840:2160"
                 c.extend(["-vf", f"scale={bounds}:force_original_aspect_ratio=decrease:force_divisible_by=2"])
             flags = list(encoder_flags) if encoder_flags is not None else _get_vcodec_flags(
-                ffmpeg_exe, width=w_px, height=h_px, zero_copy=use_zero_copy
+                ffmpeg_exe, width=w_px, height=h_px, zero_copy=use_zero_copy, fps=v_fps
             )
             if native_video and "-pix_fmt" not in flags:
                 flags.extend(["-pix_fmt", "yuv420p"])
@@ -1005,6 +1031,8 @@ def run_phone_download_worker(job_id, url, quality, options=None):
 
     options = options or {}
     native_video = bool(options.get("native_video", False)) or (IS_IOS_ON_DEVICE and not options.get("original_video", False))
+    fast_0s = bool(options.get("fast_0s", False))
+    allow_uhd_transcode = bool(options.get("allow_uhd_transcode", native_video and not fast_0s))
     dual_audio = bool(options.get("dual_audio", False))
     audio_mode = str(options.get("audio_mode") or ("dual" if dual_audio else "original")).lower()
     if audio_mode not in ("original", "vi", "dual"):
@@ -1191,12 +1219,13 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             raw_fmt = fmt
             eff_h = max_h or cloud_yt_cap or (2160 if native_video else None)
             res_key = f"res:{eff_h}" if eff_h else "res"
+            uhd_target = quality in ("max", "2160", "1440")
             if native_video:
-                # Keep the chosen resolution first, then prefer a codec iPhone can decode.
+                # Keep the chosen resolution first (4K/60fps > 1080p), then prefer Apple-native codecs when tied.
                 sort_spec = f"{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
-                if IS_IOS_ON_DEVICE or CLOUD_MODE:
-                    # On iPhone / Cloud CPU, prefer Apple-native H.264/HEVC streams (4K HEVC or 1080p H.264) FIRST
-                    # so yt-dlp never downloads multi-GB unplayable VP9/AV1 MKV before an Apple-native MP4!
+                # On Cloud Free (0.5 vCPU), fast_0s mode, or <=1080p targets, prefer H.264/HEVC first (0s remux).
+                # When user requests 4K/2K ("max", "2160", "1440") on PC or iPhone a-Shell, download TRUE 4K/2K best quality!
+                if CLOUD_MODE or fast_0s or not uhd_target:
                     fmt = f"{_native_source_selector(raw_fmt)}/{raw_fmt}"
             elif is_yt:
                 # proto before br -> fast direct HTTPS streams (313 4K / 137 1080p) instead of slow m3u8_native fragments (625/270)
@@ -1348,6 +1377,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                         job=job,
                         audio_mode=audio_mode,
                         native_video=native_video,
+                        allow_uhd_transcode=allow_uhd_transcode,
                     )
 
             actual_path = _publish_phone_file(target, prefix, job_id)
@@ -1864,6 +1894,9 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
             quality = str(data.get("quality", "max")).lower()
             options = {
                 "native_video": bool(data.get("native_video", False)),
+                "fast_0s": bool(data.get("fast_0s", False)),
+                "original_video": bool(data.get("original_video", False)),
+                "allow_uhd_transcode": bool(data.get("allow_uhd_transcode", True)),
                 "dual_audio": bool(data.get("dual_audio", False)),
                 "audio_mode": str(data.get("audio_mode") or ("dual" if data.get("dual_audio") else "original")).lower(),
                 "sub_mode": str(data.get("sub_mode", "none")).lower(),
