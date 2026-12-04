@@ -641,7 +641,7 @@ def _run_ffmpeg_with_progress(cmd, cwd, duration_sec, job, label):
     stalled = [False]
     stop_evt = threading.Event()
     stall_limit = 120.0 if IS_IOS_ON_DEVICE else 600.0
-    max_wall = 1800.0 if IS_IOS_ON_DEVICE else 7200.0
+    max_wall = 21600.0 if IS_IOS_ON_DEVICE else 7200.0
     started_at = time.time()
 
     def _watch_progress():
@@ -681,10 +681,19 @@ def _run_ffmpeg_with_progress(cmd, cwd, duration_sec, job, label):
                 if us > last_us[0]:
                     last_us[0] = us
                     last_activity[0] = time.time()
+                elapsed = max(0.1, time.time() - started_at)
                 if duration_sec > 0:
                     pct = min(99, max(1, int((us / (duration_sec * 1_000_000.0)) * 100)))
                     job["status"] = "converting"
-                    job["progress"] = f"{label} ({pct}%)"
+                    if us > 500_000 and elapsed > 1.0:
+                        speed_x = (us / 1_000_000.0) / elapsed
+                        rem_s = max(0, int((duration_sec - us / 1_000_000.0) / max(speed_x, 0.01)))
+                        eta_s = f"{rem_s // 60}m{rem_s % 60:02d}s"
+                        job["speed"] = f"{speed_x:.2f}x"
+                        job["eta"] = eta_s
+                        job["progress"] = f"{label} ({pct}% · {speed_x:.2f}x · con {eta_s})"
+                    else:
+                        job["progress"] = f"{label} ({pct}%)"
                 elif us > 0:
                     sec = int(us / 1_000_000)
                     job["status"] = "converting"
@@ -800,7 +809,7 @@ def _iphone_playable_video(codec, width, height):
 
 
 def _ios_native_video_flags(ffmpeg_exe, width, height):
-    """Use the encoders actually compiled into this a-Shell FFmpeg."""
+    """Build prioritized Apple iOS FFmpeg encoder flag sets (VideoToolbox fast-path -> software fallback)."""
     try:
         info = subprocess.run(
             [ffmpeg_exe, "-hide_banner", "-encoders"], capture_output=True, text=True,
@@ -810,11 +819,15 @@ def _ios_native_video_flags(ffmpeg_exe, width, height):
         return []
     available = set(re.findall(r"(?m)^\s*V[.A-Z]{5}\s+(\S+)", info.stdout + "\n" + info.stderr))
     pixels = width * height
-    bitrate = "14M" if pixels >= 5_800_000 else "9M" if pixels >= 2_600_000 else "5M"
+    bitrate = "12M" if pixels >= 5_800_000 else "9M" if pixels >= 2_600_000 else "5M"
+    maxr = "18M" if pixels >= 5_800_000 else "14M" if pixels >= 2_600_000 else "8M"
     flags = []
-    for encoder, tag in (("hevc_videotoolbox", ["-tag:v", "hvc1"]), ("h264_videotoolbox", ["-tag:v", "avc1"])):
-        if encoder in available:
-            flags.append(["-c:v", encoder, "-b:v", bitrate, "-pix_fmt", "yuv420p", *tag])
+    if "hevc_videotoolbox" in available:
+        flags.append(["-c:v", "hevc_videotoolbox", "-prio_speed", "1", "-realtime", "1", "-b:v", bitrate, "-maxrate", maxr, "-tag:v", "hvc1"])
+        flags.append(["-c:v", "hevc_videotoolbox", "-b:v", bitrate, "-pix_fmt", "yuv420p", "-tag:v", "hvc1"])
+    if "h264_videotoolbox" in available:
+        flags.append(["-c:v", "h264_videotoolbox", "-prio_speed", "1", "-b:v", bitrate, "-maxrate", maxr, "-tag:v", "avc1"])
+        flags.append(["-c:v", "h264_videotoolbox", "-b:v", bitrate, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
     if "libkvazaar" in available:
         flags.append([
             "-c:v", "libkvazaar", "-kvazaar-params", "preset=ultrafast",
@@ -822,8 +835,58 @@ def _ios_native_video_flags(ffmpeg_exe, width, height):
         ])
     if "libx264" in available:
         lvl = "5.1" if pixels > (1920 * 1080 * 1.15) else "4.1"
-        flags.append(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "19", "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
+        flags.append(["-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "22", "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
     return flags
+
+
+def _ios_benchmark_rank_flags(ffmpeg_exe, filepath, candidates, job=None):
+    """Benchmark 1s of the real file so Option [9] picks the fastest working iOS encoder and drops broken ones."""
+    if not candidates or not os.path.isfile(filepath):
+        return candidates
+    if len(candidates) == 1:
+        opt0 = candidates[0]
+        if job is not None and "-c:v" in opt0:
+            job["ios_encoder"] = opt0[opt0.index("-c:v") + 1]
+        return candidates
+    work_dir = os.path.dirname(filepath)
+    bench_mp4 = os.path.join(work_dir, f"_bench_{os.getpid()}.mp4")
+    if job is not None:
+        job["status"] = "converting"
+        job["progress"] = "Đang đo tốc độ VideoToolbox trên iPhone (1s)..."
+    timed = []
+    try:
+        for opt in candidates:
+            if os.path.isfile(bench_mp4):
+                os.remove(bench_mp4)
+            cmd = [
+                ffmpeg_exe, "-y", "-threads", "0", "-ss", "0", "-t", "1",
+                "-i", os.path.basename(filepath), "-an", "-sn", *opt, "-f", "mp4", os.path.basename(bench_mp4),
+            ]
+            t0 = time.time()
+            try:
+                r = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=25)
+                dt = time.time() - t0
+                if r.returncode == 0 and os.path.isfile(bench_mp4) and os.path.getsize(bench_mp4) > 1024:
+                    enc_name = opt[opt.index("-c:v") + 1] if "-c:v" in opt else "enc"
+                    is_vt = "videotoolbox" in enc_name
+                    # Prefer hardware VideoToolbox over software fallback when speeds tie, then fastest wall time
+                    timed.append((0 if is_vt else 1, dt, enc_name, opt))
+            except Exception:
+                continue
+    finally:
+        if os.path.isfile(bench_mp4):
+            try:
+                os.remove(bench_mp4)
+            except OSError:
+                pass
+    if not timed:
+        return candidates
+    timed.sort(key=lambda x: (x[0], x[1]))
+    if job is not None:
+        _, best_dt, best_enc, _ = timed[0]
+        job["ios_encoder"] = best_enc
+        job["ios_bench_speed"] = round(1.0 / max(best_dt, 0.05), 2)
+    return [x[3] for x in timed]
 
 
 def _ensure_iphone_camera_roll_mp4(
@@ -883,7 +946,9 @@ def _ensure_iphone_camera_roll_mp4(
 
     def _build_ff_cmd(use_zero_copy=False, encoder_flags=None, include_subs=has_sub, extra_flags=()):
         hw_in = []
-        if not v_copy and not CLOUD_MODE and sys.platform == "win32":
+        if not v_copy and IS_IOS_ON_DEVICE:
+            hw_in = ["-threads", "0"]
+        elif not v_copy and not CLOUD_MODE and sys.platform == "win32":
             caps = _detect_hw_encoders(ffmpeg_exe)
             if use_zero_copy and caps["hwaccel"] == "d3d11va":
                 hw_in = ["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"]
@@ -915,7 +980,7 @@ def _ensure_iphone_camera_roll_mp4(
             flags = list(encoder_flags) if encoder_flags is not None else _get_vcodec_flags(
                 ffmpeg_exe, width=w_px, height=h_px, zero_copy=use_zero_copy, fps=v_fps
             )
-            if native_video and "-pix_fmt" not in flags:
+            if native_video and "-pix_fmt" not in flags and "videotoolbox" not in " ".join(flags):
                 flags.extend(["-pix_fmt", "yuv420p"])
             c.extend(flags)
 
@@ -953,17 +1018,20 @@ def _ensure_iphone_camera_roll_mp4(
                 elif any(t in sub_low for t in (".ko.", ".ko-", "_ko.")):
                     c.extend([f"-metadata:s:s:{si}", "language=kor", f"-metadata:s:s:{si}", "title=한국어"])
 
-        c.extend([*extra_flags, *mov_flags, os.path.basename(tmp_out)])
+        c.extend([*extra_flags, *mov_flags, "-max_muxing_queue_size", "4096", os.path.basename(tmp_out)])
         return c
 
     try:
         label = "Đang đóng gói MP4 siêu tốc" if v_copy else "Đang chuyển mã GPU siêu tốc"
         if native_video and not v_copy and IS_IOS_ON_DEVICE:
             flags = _ios_native_video_flags(ffmpeg_exe, w_px, h_px)
+            if is_uhd:
+                flags = _ios_benchmark_rank_flags(ffmpeg_exe, filepath, flags, job=job)
             commands = [_build_ff_cmd(encoder_flags=opt) for opt in flags]
             if has_sub:
                 commands.extend([_build_ff_cmd(encoder_flags=opt, include_subs=False) for opt in flags])
-            label = "Đang chuyển sang định dạng Kho Ảnh"
+            best_enc_lbl = (job or {}).get("ios_encoder") or "VideoToolbox"
+            label = f"Đang chuyển mã 4K -> Gallery ({best_enc_lbl})" if is_uhd else "Đang chuyển sang định dạng Kho Ảnh"
             if not commands and job is not None:
                 job.setdefault("conversion_errors", []).append("FFmpeg không có bộ mã hóa H.264/HEVC khả dụng.")
         else:
@@ -1433,7 +1501,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                     target = _ensure_iphone_camera_roll_mp4(
                         target,
                         sub_path=sub_files,
-                        embed_sub=(sub_mode == "embed"),
+                        embed_sub=(sub_mode == "embed") and (not options.get("fast_4k60_gallery", False)),
                         job=job,
                         audio_mode=audio_mode,
                         native_video=native_video,
