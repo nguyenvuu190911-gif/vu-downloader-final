@@ -1,5 +1,5 @@
 """
-VU DOWNLOADER FINAL v5.6 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v5.7 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay doc lap bang mang 4G/Wi-Fi cua iPhone HOAC tu dong nho GPU PC neu cung Wi-Fi!
 
 - Co PC cung Wi-Fi: [1] Tu dong tai 4K/60fps + PC GPU encode MP4 Camera Roll chi ~1-3 phut!
@@ -26,6 +26,7 @@ import json
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import threading
@@ -257,9 +258,32 @@ def _sync_pwa_bundle(force=False):
     return srv_path
 
 
+def _sync_sibling_bundle(force_upd=False):
+    """Prevent stale vu_pwa/server.py shadowing a newer server.py placed next to vu_ios.py (e.g. via USB/Files)."""
+    if force_upd:
+        return
+    sibling_dir = os.path.dirname(os.path.abspath(__file__))
+    if os.path.normcase(sibling_dir) == os.path.normcase(PWA_DIR):
+        return
+    for fname in ("server.py", "index.html", "sw.js"):
+        src = os.path.join(sibling_dir, fname)
+        dst = os.path.join(PWA_DIR, fname)
+        try:
+            if os.path.isfile(src) and (
+                (not os.path.isfile(dst))
+                or (os.path.getmtime(src) > os.path.getmtime(dst) + 1.0)
+                or (os.path.getsize(src) != os.path.getsize(dst) and os.path.getmtime(src) >= os.path.getmtime(dst) - 2.0)
+            ):
+                shutil.copy2(src, dst)
+        except OSError:
+            pass
+
+
 def _load_server_engine():
     os.environ["VU_IOS_ON_DEVICE"] = "1"
-    srv_path = _sync_pwa_bundle(force=("--update" in sys.argv))
+    force_upd = ("--update" in sys.argv)
+    _sync_pwa_bundle(force=force_upd)
+    _sync_sibling_bundle(force_upd=force_upd)
     if PWA_DIR not in sys.path:
         sys.path.insert(0, PWA_DIR)
     import server as vu_srv
@@ -315,12 +339,39 @@ def _prompt_custom_options():
 
 
 def _cleanup_stale_temps():
+    for d in (OUT_DIR, os.path.join(PWA_DIR, "temp")):
+        if not os.path.isdir(d):
+            continue
+        try:
+            for fn in os.listdir(d):
+                if (
+                    re.match(r"^vu_[0-9a-f]{8}_", fn)
+                    or fn.startswith("_bench_")
+                    or (fn.startswith("vu_") and fn.endswith((".part", "_ioscompat.mp4", "_iosdirect.mp4", ".mkv", ".ytdl", ".srt", ".vtt", ".ass", ".m4a", ".webm")))
+                ):
+                    fp = os.path.join(d, fn)
+                    if os.path.isfile(fp):
+                        os.remove(fp)
+        except Exception:
+            pass
+
+
+def _print_ios_storage_banner():
     try:
-        for fn in os.listdir(OUT_DIR):
-            if re.match(r"^vu_[0-9a-f]{8}_", fn) or (fn.startswith("vu_") and fn.endswith((".part", "_ioscompat.mp4", ".mkv", ".ytdl", ".srt", ".vtt", ".ass", ".m4a", ".webm"))):
-                fp = os.path.join(OUT_DIR, fn)
-                if os.path.isfile(fp):
-                    os.remove(fp)
+        free_gb = shutil.disk_usage(OUT_DIR).free / 1073741824.0
+        trash_dir = os.path.expanduser("~/Documents/.Trash")
+        trash_b = 0
+        if os.path.isdir(trash_dir):
+            for root, _, files in os.walk(trash_dir):
+                for fn in files:
+                    try:
+                        trash_b += os.path.getsize(os.path.join(root, fn))
+                    except OSError:
+                        pass
+        trash_gb = trash_b / 1073741824.0
+        print(f"  Bo nho trong iPhone: {free_gb:.1f} GB")
+        if trash_gb >= 1.0:
+            print(f"  [!] Thung rac Files (.Trash) dang giu {trash_gb:.1f} GB! Neu thieu dung luong 4K, mo Tep -> Duyet -> Da xoa gan day -> Xoa tat ca.")
     except Exception:
         pass
 
@@ -393,23 +444,38 @@ def _execute_download_job(vu_srv, url, quality, options):
 
     print(f"\nBat dau xu ly tren iPhone [{quality.upper()} | {options['audio_mode']} | sub:{options['sub_mode']}]...")
     t0 = time.time()
-    worker = threading.Thread(
-        target=vu_srv.run_phone_download_worker,
-        args=(job_id, url, quality, options),
-        daemon=True,
-    )
+
+    def _safe_worker():
+        try:
+            vu_srv.run_phone_download_worker(job_id, url, quality, options)
+        except BaseException as exc:
+            j_ref = vu_srv.JOBS.get(job_id)
+            if isinstance(j_ref, dict) and j_ref.get("status") not in ("done", "error"):
+                j_ref["status"] = "error"
+                j_ref["error"] = f"{type(exc).__name__}: {exc}"
+
+    worker = threading.Thread(target=_safe_worker, daemon=True)
     worker.start()
 
-    last_line = ""
+    last_sig = None
+    last_print_t = 0.0
     while worker.is_alive():
         j = vu_srv.JOBS.get(job_id, {})
         st = j.get("status", "...")
+        prog = j.get("progress", "")
         spd = j.get("speed", "") if st == "downloading" else ""
-        line = f"  [{time.time() - t0:5.1f}s] {st} · {j.get('progress', '')} {spd}".strip()
-        if line != last_line:
+        sig = (st, prog, spd)
+        now = time.time()
+        # Throttle WKWebView terminal lines on iOS to prevent scrollback RAM growth during long 4K60 encodes
+        status_changed = (last_sig is None) or (sig[0] != last_sig[0])
+        prog_changed = (sig != last_sig) and ((now - last_print_t) >= 2.0)
+        heartbeat = (now - last_print_t) >= 10.0
+        if status_changed or prog_changed or heartbeat:
+            line = f"  [{now - t0:5.1f}s] {st} · {prog} {spd}".strip()
             print(line, flush=True)
-            last_line = line
-        time.sleep(1.0)
+            last_sig = sig
+            last_print_t = now
+        time.sleep(0.8)
 
     _print_result_summary(vu_srv.JOBS.get(job_id, {}), time.time() - t0)
     vu_srv.JOBS.clear()
@@ -424,13 +490,14 @@ def run_cli():
     pc_live = _find_pc_gpu_server()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.6 — iPhone a-Shell")
-    print(f"  Engine: yt-dlp {eng_ver} + Wi-Fi Da Luong + Toi uu 2GB RAM")
+    print("  VU DOWNLOADER FINAL v5.7 — iPhone a-Shell")
+    print(f"  Engine: yt-dlp {eng_ver} + Keep-Alive Full Wi-Fi + 1-Pass 2GB RAM")
     if pc_live:
         print(f"  PC GPU: SAN SANG ({pc_live}) -> 4K Camera Roll ~2 phut!")
     else:
         print("  PC GPU: DANG TAT (Che do iPhone doc lap)")
     print("  Song ngu & Sub VI+EN chon ngay trong Files · Gallery")
+    _print_ios_storage_banner()
     print("=" * 52)
 
     while True:
@@ -493,7 +560,9 @@ def run_cli():
             allow_uhd = True
             force_ios_4k = True
             fast_4k60_gallery = True
-            print("\n  [Muc 9] Full Wi-Fi + 4K 60fps + Audio/Sub VI+EN + Gallery...")
+            print("\n  [Muc 9] Tat PC · Full Wi-Fi · 4K 60fps -> Gallery MP4 · Audio/Sub VI+EN")
+            print("  (Luu y: Giu man hinh a-Shell sang, khong tat/thoat app trong luc dong goi 4K)")
+            _print_ios_storage_banner()
         elif mode_c == "3":
             quality, options = _prompt_custom_options()
             if not pc_live:
@@ -568,7 +637,7 @@ def run_auto(raw_arg=""):
     }
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.6 — iPhone AUTO MP4")
+    print("  VU DOWNLOADER FINAL v5.7 — iPhone AUTO MP4")
     print(f"  Engine: yt-dlp {eng_ver}")
     print(f"  Link: {url[:68]}")
     print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs})")
@@ -578,11 +647,13 @@ def run_auto(raw_arg=""):
 
 def run_web():
     _ensure_ytdlp()
-    srv_path = _sync_pwa_bundle(force=("--update" in sys.argv))
+    force_upd = ("--update" in sys.argv)
+    srv_path = _sync_pwa_bundle(force=force_upd)
+    _sync_sibling_bundle(force_upd=force_upd)
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.6 — Web UI tren iPhone")
+    print("  VU DOWNLOADER FINAL v5.7 — Web UI tren iPhone")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)
