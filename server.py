@@ -1029,11 +1029,13 @@ def _ensure_iphone_camera_roll_mp4(
     else:
         sub_list = []
     has_sub = bool(embed_sub and sub_list)
-    # Crucial iOS fix: if >=2 audio tracks BOTH have default=1, iOS plays both voices simultaneously!
+    # Crucial iOS fix: if >=2 audio tracks BOTH have default=1, iOS plays both voices simultaneously;
+    # if 1 audio track has default=0 (disabled), Apple Safari/Photos can play it muted!
     multi_audio_conflict = len(audio_streams) >= 2 and sum(1 for s in audio_streams if s["default"]) != 1
+    single_audio_disabled = len(audio_streams) == 1 and not audio_streams[0]["default"]
     clean_mp4 = is_mp4 and (IS_IOS_ON_DEVICE or _mp4_has_clean_faststart(filepath))
 
-    if clean_mp4 and v_ok and a_ok and not has_sub and not multi_audio_conflict:
+    if clean_mp4 and v_ok and a_ok and not has_sub and not multi_audio_conflict and not single_audio_disabled:
         return filepath
     work_dir = os.path.dirname(filepath)
     base_no_ext = os.path.splitext(filepath)[0]
@@ -1100,9 +1102,11 @@ def _ensure_iphone_camera_roll_mp4(
             if a_ok:
                 c.extend(["-c:a", "copy"])
             else:
-                c.extend(["-c:a", "aac", "-b:a", "256k"])
+                c.extend(["-c:a", "aac", "-b:a", "256k", "-ac", "2"])
             # Force mutually-exclusive alternate_group=1 on iOS: ONLY track 0 default/enabled, track 1+ disabled!
-            if len(audio_streams) >= 2:
+            if len(audio_streams) == 1:
+                c.extend(["-disposition:a:0", "default"])
+            elif len(audio_streams) >= 2:
                 for idx, st in enumerate(audio_streams):
                     c.extend([f"-disposition:a:{idx}", "default" if idx == 0 else "0"])
                     lang = st.get("lang") or ""
@@ -2332,11 +2336,11 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         "--buffer-size", "256K" if IS_IOS_ON_DEVICE else "1024K",
         "--concurrent-fragments", "4" if IS_IOS_ON_DEVICE else "16",
         "--http-chunk-size", "2M" if IS_IOS_ON_DEVICE else "10M",
-        "--socket-timeout", "30",
-        "--retries", "10",
-        "--fragment-retries", "10",
-        "--retry-sleep", "fragment:3",
-        "--retry-sleep", "http:3",
+        "--socket-timeout", "15" if CLOUD_MODE else "30",
+        "--retries", "4" if CLOUD_MODE else "10",
+        "--fragment-retries", "4" if CLOUD_MODE else "10",
+        "--retry-sleep", "fragment:2" if CLOUD_MODE else "fragment:3",
+        "--retry-sleep", "http:2" if CLOUD_MODE else "http:3",
         "-o", out_template,
     ]
     if ffmpeg_dir:
@@ -2444,7 +2448,10 @@ def run_phone_download_worker(job_id, url, quality, options=None):
 
         # ---------- MODE B: AUDIO / VIDEO ----------
         cmd = list(ytdlp_cmd)
-        if aria2_exe and not is_hls:
+        # Never use aria2c on Cloud or social platforms (IG/TikTok/FB/Douyin): aria2c strips curl_cffi TLS impersonation
+        # and frequently fails on DASH audio streams, leaving unmerged silent video-only .f<id>.mp4 files!
+        use_aria2 = bool(aria2_exe and not is_hls and is_yt and not CLOUD_MODE)
+        if use_aria2:
             cmd.extend(["--downloader", aria2_exe, "--downloader-args", "aria2c:-x 16 -s 16 -k 1M"])
 
         if quality in audio_qualities:
@@ -2484,6 +2491,9 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 fmt = f"{v}+ba[protocol^=http][ext=m4a][format_note!*=?DRC][language^=vi]/{v}+ba[format_note!*=?DRC][language^=vi]/{v}+ba[language^=vi]/{v}+ba[protocol^=http][ext=m4a][format_note!*=?DRC]/{v}+ba/{b}"
             elif is_yt and audio_mode == "original":
                 fmt = f"{v}+ba[protocol^=http][ext=m4a][format_note!*=?DRC][format_note*=original]/{v}+ba[format_note!*=?DRC][format_note*=original]/{v}+ba[format_note*=original]/{v}+ba[language^=en]/{v}+ba[protocol^=http][ext=m4a][format_note!*=?DRC]/{v}+ba/{b}"
+            elif any(k in u_low for k in ("facebook.com", "fb.watch", "fb.com")):
+                # On Facebook, prefer >=720p DASH + audio, otherwise pick progressive 'hd' (width=None) over 360p/540p DASH!
+                fmt = f"{v}[width>=720][height>=720]+ba/b[format_id=hd]/{v}+ba/{b}"
             else:
                 fmt = f"{v}+ba/{b}"
 
@@ -2527,11 +2537,36 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         cmd.extend(base_flags)
         cmd.append(url)
 
+        frag_stream_re = re.compile(r"\.f[0-9A-Za-z_-]+\.(?:mp4|m4a|webm|mkv|ts|mov)$", re.I)
+
+        def _collect_finished_media(run_rc, pfx=prefix):
+            matches = glob.glob(os.path.join(TEMP_DIR, f"{pfx}*"))
+            if run_rc != 0:
+                # Never return unmerged silent video-only fragments (e.g. .f12345.mp4) when yt-dlp failed before merge!
+                for fp in matches:
+                    bn = os.path.basename(fp)
+                    if frag_stream_re.search(bn) or bn.endswith((".part", ".ytdl", ".temp")):
+                        try:
+                            os.remove(fp)
+                        except OSError:
+                            pass
+                return []
+            clean = [
+                f for f in matches
+                if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
+                and not f.lower().endswith(sub_exts)
+            ]
+            if quality not in audio_qualities:
+                merged = [f for f in clean if not frag_stream_re.search(os.path.basename(f))]
+                if merged:
+                    return merged
+            return clean
+
         used_parallel = False
         direct_meta = {}
         finished_media = []
         last_err = ""
-        if is_yt and not is_hls and not aria2_exe and quality not in audio_qualities:
+        if is_yt and not is_hls and not use_aria2 and quality not in audio_qualities:
             p_path = _try_parallel_yt_download(
                 url, fmt, sort_spec, base_flags, ytdlp_cmd, job, prefix, audio_mode,
                 sub_mode=sub_mode, sub_langs=sub_langs, auto_subs=auto_subs,
@@ -2544,14 +2579,9 @@ def run_phone_download_worker(job_id, url, quality, options=None):
 
         if not finished_media and not job.get("error"):
             _rc, last_err = _run_ytdlp_stream(cmd, job)
-            all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
-            finished_media = [
-                f for f in all_matches
-                if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
-                and not f.lower().endswith(sub_exts)
-            ]
+            finished_media = _collect_finished_media(_rc)
 
-        if not finished_media and not is_yt and aria2_exe and not is_hls:
+        if not finished_media and not is_yt and use_aria2 and not is_hls:
             no_aria_cmd = []
             skip_next = False
             for tok in cmd[:-1]:
@@ -2566,12 +2596,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             _rc_fb, err_fb = _run_ytdlp_stream(no_aria_cmd, job)
             if err_fb:
                 last_err = err_fb
-            all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
-            finished_media = [
-                f for f in all_matches
-                if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
-                and not f.lower().endswith(sub_exts)
-            ]
+            finished_media = _collect_finished_media(_rc_fb)
 
         if not finished_media and is_yt and not job.get("error"):
             fallback_cmd = []
@@ -2580,7 +2605,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 if skip_next:
                     skip_next = False
                     continue
-                if tok == "--cookies":
+                if tok in ("--cookies", "--downloader", "--downloader-args"):
                     skip_next = True
                     continue
                 if tok.startswith("youtube:player_client="):
@@ -2595,16 +2620,18 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             _rc2, err2 = _run_ytdlp_stream(fallback_cmd, job)
             if err2:
                 last_err = err2
-            all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
-            finished_media = [
-                f for f in all_matches
-                if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
-                and not f.lower().endswith(sub_exts)
-            ]
+            finished_media = _collect_finished_media(_rc2)
 
         if not finished_media and is_yt and CLOUD_MODE:
             fallback_cmd3 = []
+            skip_next = False
             for tok in cmd[:-1]:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if tok in ("--downloader", "--downloader-args"):
+                    skip_next = True
+                    continue
                 if tok.startswith("youtube:player_client="):
                     fallback_cmd3.append("youtube:player_client=tv,web_embedded,web_safari,mweb")
                 else:
@@ -2613,12 +2640,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             _rc3, err3 = _run_ytdlp_stream(fallback_cmd3, job)
             if err3:
                 last_err = err3
-            all_matches = glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
-            finished_media = [
-                f for f in all_matches
-                if not f.endswith((".part", ".ytdl", ".temp", ".webp", ".jpg", ".png"))
-                and not f.lower().endswith(sub_exts)
-            ]
+            finished_media = _collect_finished_media(_rc3)
 
         sub_files = [
             f for f in glob.glob(os.path.join(TEMP_DIR, f"{prefix}*"))
@@ -2687,6 +2709,38 @@ def run_phone_download_worker(job_id, url, quality, options=None):
 
         if finished_media:
             target = finished_media[0]
+            # Audio-loss safety net: if downloaded video unexpectedly has 0 audio tracks (e.g. a video-only DASH pick),
+            # retry once with an audio-guaranteed selector before accepting a silent video!
+            if quality not in audio_qualities and not is_hls and not direct_meta.get("ready_mp4"):
+                _tv, _ta, _, _, _ = _probe_media_info(target)
+                if _tv and not _ta:
+                    aud_prefix = f"vu_{job_id}_audfix_"
+                    aud_tpl = os.path.join(TEMP_DIR, f"{aud_prefix}%(title).70B.%(ext)s")
+                    aud_flags = list(base_flags)
+                    aud_flags[aud_flags.index("-o") + 1] = aud_tpl
+                    aud_fmt = "bv+ba[acodec!=none]/b[acodec!=none]/bv*+ba/b/best"
+                    job.update(status="downloading", progress="Đang kiểm tra & bổ sung luồng âm thanh...")
+                    aud_cmd = [
+                        *ytdlp_cmd, "-f", aud_fmt, "-S", sort_spec,
+                        "--merge-output-format", "mp4/mkv", *aud_flags, url,
+                    ]
+                    aud_rc, _ = _run_ytdlp_stream(aud_cmd, job)
+                    aud_cands = _collect_finished_media(aud_rc, pfx=aud_prefix)
+                    if aud_cands:
+                        _av, _aa, _, _, _ = _probe_media_info(aud_cands[0])
+                        if _aa:
+                            try:
+                                os.remove(target)
+                            except OSError:
+                                pass
+                            target = aud_cands[0]
+                            prefix = aud_prefix
+                        else:
+                            for ac in aud_cands:
+                                try:
+                                    os.remove(ac)
+                                except OSError:
+                                    pass
             pref_lang = sub_langs.split(",")[0].strip().lower() if sub_langs else "vi"
             sub_key_fn = lambda p: (
                 not any(t in os.path.basename(p).lower() for t in (f".{pref_lang}.", f".{pref_lang}-", f"_{pref_lang}.")),
