@@ -1,5 +1,5 @@
 """
-VU DOWNLOADER FINAL v5.4 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v5.5 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay doc lap bang mang 4G/Wi-Fi cua iPhone HOAC tu dong nho GPU PC neu cung Wi-Fi!
 
 - Co PC cung Wi-Fi: [1] Tu dong tai 4K/60fps + PC GPU encode MP4 Camera Roll chi ~1-3 phut!
@@ -316,7 +316,7 @@ def _prompt_custom_options():
 def _cleanup_stale_temps():
     try:
         for fn in os.listdir(OUT_DIR):
-            if fn.startswith("vu_") and fn.endswith((".part", "_ioscompat.mp4", ".mkv", ".ytdl", ".srt", ".vtt", ".ass")):
+            if re.match(r"^vu_[0-9a-f]{8}_", fn) or (fn.startswith("vu_") and fn.endswith((".part", "_ioscompat.mp4", ".mkv", ".ytdl", ".srt", ".vtt", ".ass", ".m4a", ".webm"))):
                 fp = os.path.join(OUT_DIR, fn)
                 if os.path.isfile(fp):
                     os.remove(fp)
@@ -330,14 +330,18 @@ def _print_result_summary(j, dt):
         print("\n" + "=" * 52)
         result = "DA TAI BAN GOC" if j.get("photos_compatible") is False else "XONG"
         print(f"{result} TRONG {dt:.1f}s!")
-        print(f"  File: {j.get('filename')} ({mb} MB)")
+        print(f"  File:  {j.get('filename')} ({mb} MB)")
         if j.get("video_resolution"):
             print(f"  Chuan: {j.get('video_resolution')} | {j.get('video_codec')}/{j.get('audio_codec')}")
-        if j.get("sub_filename"):
-            print(f"  Sub:  {j.get('sub_filename')}")
+        if j.get("audio_tracks"):
+            print(f"  Audio: {', '.join(j['audio_tracks'])}")
+        subs = j.get("sub_filenames") or ([j["sub_filename"]] if j.get("sub_filename") else [])
+        if subs:
+            print(f"  Sub:   {', '.join(subs)}")
         print("  Vi tri: Tep (Files) -> Tren iPhone -> a-Shell -> VuDownloads")
         if j.get("photos_compatible") is True:
-            print("  Kho Anh: Mo Tep -> Chia se -> Luu video.")
+            print("  Files: Mo video -> cham bieu tuong Audio/CC de doi Tieng Viet <-> English.")
+            print("  Gallery: Mo Tep -> Chia se -> Luu video.")
             if j.get("original_filename"):
                 print(f"  Ban goc {j.get('original_resolution')}: {j['original_filename']}")
         elif j.get("photos_compatible") is False:
@@ -417,13 +421,13 @@ def run_cli():
     pc_live = _find_pc_gpu_server()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.4 — iPhone a-Shell")
-    print(f"  Engine: yt-dlp {eng_ver} (Chuan 0s + Muc [9] 4K60 Gallery)")
+    print("  VU DOWNLOADER FINAL v5.5 — iPhone a-Shell")
+    print(f"  Engine: yt-dlp {eng_ver} + Wi-Fi Turbo Da Luong (10x)")
     if pc_live:
         print(f"  PC GPU: SAN SANG ({pc_live}) -> 4K Camera Roll ~2 phut!")
     else:
         print("  PC GPU: DANG TAT (Che do iPhone doc lap)")
-    print("  Song ngu Viet+Anh · Da Sub · No-Overlap")
+    print("  Song ngu & Sub VI+EN chon ngay trong Files · Gallery")
     print("=" * 52)
 
     while True:
@@ -468,7 +472,7 @@ def run_cli():
             print("  [1] Chuan Tep & Camera Roll NHANH 0s (.mp4 ~1-2 phut · YT 1080p / TT-IG Max) [Mac dinh]")
             print("  [2] Dung 4K/60fps NGUYEN BAN 0s (~2 phut · Mo bang VLC/Outplayer, Anh khong doc VP9)")
             print("  [3] Tuy chinh chi tiet (720p / 480p / MP3 / FLAC / Chi Sub)")
-        print("  [9] Tat PC + 4K 60fps + Luu Gallery (Toi uu time: VideoToolbox HEVC + Benchmark ETA)")
+        print("  [9] Tat PC + 4K 60fps + Gallery + Audio/Sub VI+EN (Full Wi-Fi + VideoToolbox)")
         mode_c = input("Nhap so (mac dinh 1): ").strip() or "1"
 
         use_original_video = original_video
@@ -480,13 +484,13 @@ def run_cli():
         if mode_c == "9":
             quality = "max"
             options = dict(default_opts)
-            # Option [9]: Pure offline on iPhone (even if PC IP cached), true 4K 60fps -> HEVC/H.264 MP4 for Gallery, max speed!
+            # Option [9]: Pure offline on iPhone, true 4K 60fps -> MP4 Gallery + embedded VI/EN dual audio & VI/EN subs + full Wi-Fi!
             use_original_video = False
             fast_0s = False
             allow_uhd = True
             force_ios_4k = True
             fast_4k60_gallery = True
-            print("\n  [Muc 9] Tat PC + 4K 60fps + Gallery (Toi uu VideoToolbox + Multi-thread)...")
+            print("\n  [Muc 9] Full Wi-Fi + 4K 60fps + Audio/Sub VI+EN + Gallery...")
         elif mode_c == "3":
             quality, options = _prompt_custom_options()
             if not pc_live:
@@ -561,7 +565,7 @@ def run_auto(raw_arg=""):
     }
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.4 — iPhone AUTO MP4")
+    print("  VU DOWNLOADER FINAL v5.5 — iPhone AUTO MP4")
     print(f"  Engine: yt-dlp {eng_ver}")
     print(f"  Link: {url[:68]}")
     print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs})")
@@ -575,7 +579,7 @@ def run_web():
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.4 — Web UI tren iPhone")
+    print("  VU DOWNLOADER FINAL v5.5 — Web UI tren iPhone")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)
