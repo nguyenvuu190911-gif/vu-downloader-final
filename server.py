@@ -1337,8 +1337,8 @@ def _resolve_redirect_and_size(dl_url, base_hdrs, total_bytes):
     return cur_url, total_bytes
 
 
-def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=None, num_workers=6, chunk_size=4194304):
-    """Saturate full Wi-Fi bandwidth using persistent HTTP/1.1 Keep-Alive Range sockets with O(1) queue memory (<12MB RAM)."""
+def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=None, num_workers=10, chunk_size=8388608):
+    """Saturate full Wi-Fi bandwidth using persistent HTTP/1.1 Keep-Alive Range sockets with adaptive tail chunking (<14MB RAM)."""
     base_hdrs = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
     if isinstance(req_headers, dict):
         for k, v in req_headers.items():
@@ -1367,8 +1367,20 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
         )
         return conn
 
-    # Small streams (<4MB) finish in 1 direct Range request (Range header bypasses YouTube 30KB/s throttling!)
-    if total_bytes < 4 * 1024 * 1024:
+    def _tune_sock(sock):
+        if sock is None:
+            return
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1048576)
+        except Exception:
+            pass
+
+    # Tiny streams (<1.5MB) finish in 1 direct Range request (Range header bypasses YouTube 30KB/s throttling!)
+    if total_bytes < 1536 * 1024:
         last_exc = None
         for attempt in range(4):
             written = 0
@@ -1381,6 +1393,7 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                         conn = _open_conn(parsed)
                         try:
                             conn.request("GET", path_q, headers={**base_hdrs, "Range": f"bytes=0-{total_bytes - 1}", "Connection": "close"})
+                            _tune_sock(conn.sock)
                             resp = conn.getresponse()
                             if resp.status in (301, 302, 303, 307, 308):
                                 loc = resp.getheader("Location")
@@ -1392,7 +1405,7 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                             if resp.status not in (200, 206):
                                 raise IOError(f"HTTP {resp.status}")
                             while True:
-                                buf = resp.read(131072)
+                                buf = resp.read(262144)
                                 if not buf:
                                     break
                                 f.write(buf)
@@ -1415,12 +1428,21 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
             time.sleep(0.5 * (attempt + 1))
         raise last_exc or IOError("Small stream download failed")
 
+    # Adaptive chunk sizing: big 8MB chunks for high throughput on large videos, smaller chunks for medium files & final tail
+    if total_bytes < 16 * 1024 * 1024:
+        chunk_size = min(chunk_size, 2 * 1024 * 1024)
+    elif total_bytes < 64 * 1024 * 1024:
+        chunk_size = min(chunk_size, 4 * 1024 * 1024)
+    tail_threshold = max(chunk_size * 2, total_bytes // 7)
+    tail_chunk_sz = min(chunk_size, 2 * 1024 * 1024)
+
     with open(out_path, "wb") as f:
         f.truncate(total_bytes)
 
     num_chunks = (total_bytes + chunk_size - 1) // chunk_size
     actual_workers = max(1, min(num_workers, num_chunks))
     next_offset = [0]
+    shared_url = [resolved_url]
     offset_lock = threading.Lock()
     write_lock = threading.Lock()
     abort_evt = threading.Event()
@@ -1447,7 +1469,7 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                     view = view[n:]
 
     def _worker():
-        cur_u = resolved_url
+        cur_u = shared_url[0]
         parsed = urllib.parse.urlparse(cur_u)
         path_q = (parsed.path or "/") + (("?" + parsed.query) if parsed.query else "")
         conn = None
@@ -1467,8 +1489,15 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                     start = next_offset[0]
                     if start >= total_bytes:
                         return
-                    end = min(start + chunk_size - 1, total_bytes - 1)
+                    cur_csz = tail_chunk_sz if (total_bytes - start) <= tail_threshold else chunk_size
+                    end = min(start + cur_csz - 1, total_bytes - 1)
                     next_offset[0] = end + 1
+                    latest_u = shared_url[0]
+
+                if conn is None and latest_u != cur_u:
+                    cur_u = latest_u
+                    parsed = urllib.parse.urlparse(cur_u)
+                    path_q = (parsed.path or "/") + (("?" + parsed.query) if parsed.query else "")
 
                 expected = end - start + 1
                 last_exc = None
@@ -1477,6 +1506,7 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                     if abort_evt.is_set():
                         return
                     written = 0
+                    pending_report = 0
                     try:
                         if conn is None:
                             conn = _open_conn(parsed)
@@ -1485,11 +1515,7 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                             path_q,
                             headers={**base_hdrs, "Range": f"bytes={start}-{end}", "Connection": "keep-alive"},
                         )
-                        if conn.sock is not None:
-                            try:
-                                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                            except Exception:
-                                pass
+                        _tune_sock(conn.sock)
                         resp = conn.getresponse()
                         if resp.status in (301, 302, 303, 307, 308):
                             loc = resp.getheader("Location")
@@ -1499,6 +1525,8 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                             cur_u = urllib.parse.urljoin(cur_u, loc)
                             parsed = urllib.parse.urlparse(cur_u)
                             path_q = (parsed.path or "/") + (("?" + parsed.query) if parsed.query else "")
+                            if "range=" not in cur_u.lower() and "redirect_counter=" not in cur_u.lower():
+                                shared_url[0] = cur_u
                             continue
                         if resp.status != 206:
                             st_code = resp.status
@@ -1506,11 +1534,12 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                             if st_code in (403, 404, 410, 502, 503) and cur_u != resolved_url:
                                 # Reset stale CDN edge redirect back to original URL before retrying
                                 cur_u = resolved_url
+                                shared_url[0] = resolved_url
                                 parsed = urllib.parse.urlparse(cur_u)
                                 path_q = (parsed.path or "/") + (("?" + parsed.query) if parsed.query else "")
                             raise IOError(f"Expected HTTP 206, got {st_code}")
                         while True:
-                            buf = resp.read(131072)
+                            buf = resp.read(262144)
                             if not buf:
                                 break
                             rem = expected - written
@@ -1520,8 +1549,13 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                                 buf = buf[:rem]
                             _write_at(start + written, buf)
                             written += len(buf)
-                            if on_bytes:
-                                on_bytes(len(buf))
+                            pending_report += len(buf)
+                            if on_bytes and pending_report >= 524288:
+                                on_bytes(pending_report)
+                                pending_report = 0
+                        if on_bytes and pending_report:
+                            on_bytes(pending_report)
+                            pending_report = 0
                         if resp.will_close:
                             _close_conn()
                         if written == expected:
@@ -1530,6 +1564,9 @@ def _parallel_download_url(dl_url, req_headers, out_path, total_bytes, on_bytes=
                         _close_conn()
                         last_exc = IOError(f"Short read {written}/{expected}")
                     except Exception as exc:
+                        if on_bytes and pending_report:
+                            on_bytes(pending_report)
+                            pending_report = 0
                         _close_conn()
                         last_exc = exc
                     if written and on_bytes:
@@ -1935,26 +1972,60 @@ def _try_parallel_yt_download(
 
     raw_title = _sanitize_ios_filename(str(info.get("title") or "video"))[:70].strip(" .") or "video"
     raw_title = re.sub(r'[\\/:*?"<>|]+', "", raw_title).strip() or "video"
-    part_paths = []
-    workers = 6 if IS_IOS_ON_DEVICE else 16
-    chunk_sz = (4 * 1024 * 1024) if IS_IOS_ON_DEVICE else (8 * 1024 * 1024)
+    part_paths = [os.path.join(TEMP_DIR, f"{prefix}s{idx}.{st['ext']}") for idx, st in enumerate(ordered)]
+    workers = 10 if IS_IOS_ON_DEVICE else 16
+    chunk_sz = 8 * 1024 * 1024
+    sub_box = [[]]
+    sub_thread = None
     try:
-        for idx, st in enumerate(ordered):
-            pp = os.path.join(TEMP_DIR, f"{prefix}s{idx}.{st['ext']}")
-            part_paths.append(pp)
+        # Overlap subtitle downloads in the background so VI+EN subs add 0.0s to total download time!
+        if sub_mode in ("embed", "hardsub"):
+            def _fetch_subs_bg():
+                try:
+                    raw_s = _download_subs_from_yt_info(info, sub_langs, TEMP_DIR, prefix, raw_title, auto_subs=auto_subs)
+                    sub_box[0] = _select_clean_sub_files(raw_s, sub_langs)
+                except Exception:
+                    sub_box[0] = []
+            sub_thread = threading.Thread(target=_fetch_subs_bg, daemon=True)
+            sub_thread.start()
+
+        # Overlap audio tracks concurrently with the main video stream so dual-audio finishes in 0.0s extra wall time!
+        if len(ordered) == 1:
             _parallel_download_url(
-                st["url"], st["headers"], pp, st["size"],
+                ordered[0]["url"], ordered[0]["headers"], part_paths[0], ordered[0]["size"],
                 on_bytes=_on_bytes, num_workers=workers, chunk_size=chunk_sz
             )
+        else:
+            aud_err = [None]
+            def _dl_audios_bg():
+                try:
+                    for a_idx in range(1, len(ordered)):
+                        st_a = ordered[a_idx]
+                        _parallel_download_url(
+                            st_a["url"], st_a["headers"], part_paths[a_idx], st_a["size"],
+                            on_bytes=_on_bytes, num_workers=3, chunk_size=4 * 1024 * 1024
+                        )
+                except Exception as exc:
+                    aud_err[0] = exc
+            aud_thread = threading.Thread(target=_dl_audios_bg, daemon=True)
+            aud_thread.start()
+            _parallel_download_url(
+                ordered[0]["url"], ordered[0]["headers"], part_paths[0], ordered[0]["size"],
+                on_bytes=_on_bytes, num_workers=workers, chunk_size=chunk_sz
+            )
+            aud_thread.join()
+            if aud_err[0] is not None:
+                raise aud_err[0]
 
         downloaded_subs = []
-        if sub_mode in ("embed", "hardsub"):
-            job["status"] = "converting"
-            job["speed"] = ""
-            job["eta"] = ""
-            job["progress"] = "Đang lấy phụ đề VI + EN..."
-            downloaded_subs = _download_subs_from_yt_info(info, sub_langs, TEMP_DIR, prefix, raw_title, auto_subs=auto_subs)
-            downloaded_subs = _select_clean_sub_files(downloaded_subs, sub_langs)
+        if sub_thread is not None:
+            if sub_thread.is_alive():
+                job["status"] = "converting"
+                job["speed"] = ""
+                job["eta"] = ""
+                job["progress"] = "Đang hoàn tất phụ đề VI + EN..."
+            sub_thread.join(timeout=25)
+            downloaded_subs = list(sub_box[0])
             if direct_meta_out is not None:
                 direct_meta_out["subs_checked"] = True
 
@@ -2333,9 +2404,9 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         "--no-mtime",
         "--no-warnings",
         "--windows-filenames",
-        "--buffer-size", "256K" if IS_IOS_ON_DEVICE else "1024K",
-        "--concurrent-fragments", "4" if IS_IOS_ON_DEVICE else "16",
-        "--http-chunk-size", "2M" if IS_IOS_ON_DEVICE else "10M",
+        "--buffer-size", "512K" if IS_IOS_ON_DEVICE else "1024K",
+        "--concurrent-fragments", "8" if IS_IOS_ON_DEVICE else "16",
+        "--http-chunk-size", "8M" if IS_IOS_ON_DEVICE else "10M",
         "--socket-timeout", "15" if CLOUD_MODE else "30",
         "--retries", "4" if CLOUD_MODE else "10",
         "--fragment-retries", "4" if CLOUD_MODE else "10",

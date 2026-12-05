@@ -464,18 +464,20 @@ def _execute_download_job(vu_srv, url, quality, options):
         st = j.get("status", "...")
         prog = j.get("progress", "")
         spd = j.get("speed", "") if st == "downloading" else ""
+        eta = j.get("eta", "") if st == "downloading" else ""
         sig = (st, prog, spd)
         now = time.time()
         # Throttle WKWebView terminal lines on iOS to prevent scrollback RAM growth during long 4K60 encodes
         status_changed = (last_sig is None) or (sig[0] != last_sig[0])
-        prog_changed = (sig != last_sig) and ((now - last_print_t) >= 2.0)
+        prog_changed = (sig != last_sig) and ((now - last_print_t) >= 1.5)
         heartbeat = (now - last_print_t) >= 10.0
         if status_changed or prog_changed or heartbeat:
-            line = f"  [{now - t0:5.1f}s] {st} · {prog} {spd}".strip()
+            eta_sfx = f" · con {eta}" if eta else ""
+            line = f"  [{now - t0:5.1f}s] {st} · {prog} {spd}{eta_sfx}".strip()
             print(line, flush=True)
             last_sig = sig
             last_print_t = now
-        time.sleep(0.8)
+        time.sleep(0.6)
 
     _print_result_summary(vu_srv.JOBS.get(job_id, {}), time.time() - t0)
     vu_srv.JOBS.clear()
