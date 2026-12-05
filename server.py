@@ -11,6 +11,7 @@ Full feature set:
 
 import os
 import sys
+import gc
 import re
 import json
 import glob
@@ -829,11 +830,6 @@ def _ios_native_video_flags(ffmpeg_exe, width, height):
     if "h264_videotoolbox" in available:
         flags.append(["-c:v", "h264_videotoolbox", "-prio_speed", "1", "-b:v", bitrate, "-maxrate", maxr, "-tag:v", "avc1"])
         flags.append(["-c:v", "h264_videotoolbox", "-b:v", bitrate, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
-    if "libkvazaar" in available:
-        flags.append([
-            "-c:v", "libkvazaar", "-kvazaar-params", "preset=ultrafast",
-            "-b:v", bitrate, "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
-        ])
     if "libx264" in available:
         lvl = "5.1" if pixels > (1920 * 1080 * 1.15) else "4.1"
         flags.append(["-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "22", "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
@@ -841,7 +837,7 @@ def _ios_native_video_flags(ffmpeg_exe, width, height):
 
 
 def _ios_benchmark_rank_flags(ffmpeg_exe, filepath, candidates, job=None):
-    """Benchmark 1s of the real file so Option [9] picks the fastest working iOS encoder and drops broken ones."""
+    """Test first working hardware VideoToolbox encoder with 1 minimal probe to avoid iOS Jetsam memory buildup."""
     if not candidates or not os.path.isfile(filepath):
         return candidates
     if len(candidates) == 1:
@@ -853,14 +849,14 @@ def _ios_benchmark_rank_flags(ffmpeg_exe, filepath, candidates, job=None):
     bench_mp4 = os.path.join(work_dir, f"_bench_{os.getpid()}.mp4")
     if job is not None:
         job["status"] = "converting"
-        job["progress"] = "Đang đo tốc độ VideoToolbox trên iPhone (1s)..."
+        job["progress"] = "Đang kiểm tra VideoToolbox trên iPhone (1s)..."
     timed = []
     try:
-        for opt in candidates:
+        for idx, opt in enumerate(candidates):
             if os.path.isfile(bench_mp4):
                 os.remove(bench_mp4)
             cmd = [
-                ffmpeg_exe, "-y", "-threads", "0", "-ss", "0", "-t", "1",
+                ffmpeg_exe, "-y", "-threads", "2", "-ss", "0", "-t", "1",
                 "-i", os.path.basename(filepath), "-an", "-sn", *opt, "-f", "mp4", os.path.basename(bench_mp4),
             ]
             t0 = time.time()
@@ -870,8 +866,13 @@ def _ios_benchmark_rank_flags(ffmpeg_exe, filepath, candidates, job=None):
                 if r.returncode == 0 and os.path.isfile(bench_mp4) and os.path.getsize(bench_mp4) > 1024:
                     enc_name = opt[opt.index("-c:v") + 1] if "-c:v" in opt else "enc"
                     is_vt = "videotoolbox" in enc_name
-                    # Prefer hardware VideoToolbox over software fallback when speeds tie, then fastest wall time
                     timed.append((0 if is_vt else 1, dt, enc_name, opt))
+                    # On iOS a-Shell, stop immediately once a hardware VideoToolbox encoder passes to prevent in-process memory leaks
+                    if IS_IOS_ON_DEVICE and is_vt:
+                        remaining = [c for c in candidates[idx + 1:] if c != opt]
+                        for r_opt in remaining:
+                            timed.append((2, 99.0, "", r_opt))
+                        break
             except Exception:
                 continue
     finally:
@@ -880,13 +881,15 @@ def _ios_benchmark_rank_flags(ffmpeg_exe, filepath, candidates, job=None):
                 os.remove(bench_mp4)
             except OSError:
                 pass
+        gc.collect()
     if not timed:
         return candidates
     timed.sort(key=lambda x: (x[0], x[1]))
     if job is not None:
         _, best_dt, best_enc, _ = timed[0]
-        job["ios_encoder"] = best_enc
-        job["ios_bench_speed"] = round(1.0 / max(best_dt, 0.05), 2)
+        if best_enc:
+            job["ios_encoder"] = best_enc
+            job["ios_bench_speed"] = round(1.0 / max(best_dt, 0.05), 2)
     return [x[3] for x in timed]
 
 
@@ -948,7 +951,8 @@ def _ensure_iphone_camera_roll_mp4(
     def _build_ff_cmd(use_zero_copy=False, encoder_flags=None, include_subs=has_sub, extra_flags=()):
         hw_in = []
         if not v_copy and IS_IOS_ON_DEVICE:
-            hw_in = ["-threads", "0"]
+            # Cap decoder frame threads to 2 on iPhone 8 (2GB RAM) so 4K VP9/AV1 DPB buffers don't trigger iOS Jetsam kills
+            hw_in = ["-threads", "2"]
         elif not v_copy and not CLOUD_MODE and sys.platform == "win32":
             caps = _detect_hw_encoders(ffmpeg_exe)
             if use_zero_copy and caps["hwaccel"] == "d3d11va":
@@ -1019,7 +1023,8 @@ def _ensure_iphone_camera_roll_mp4(
                 elif any(t in sub_low for t in (".ko.", ".ko-", "_ko.")):
                     c.extend([f"-metadata:s:s:{si}", "language=kor", f"-metadata:s:s:{si}", "title=한국어"])
 
-        c.extend([*extra_flags, *mov_flags, "-max_muxing_queue_size", "4096", os.path.basename(tmp_out)])
+        mux_q = "1024" if IS_IOS_ON_DEVICE else "4096"
+        c.extend([*extra_flags, *mov_flags, "-max_muxing_queue_size", mux_q, os.path.basename(tmp_out)])
         return c
 
     try:
@@ -1391,7 +1396,7 @@ def _try_parallel_yt_download(url, fmt, sort_spec, base_flags, ytdlp_cmd, job, p
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
         r = subprocess.run(
-            dump_cmd, capture_output=True, text=True, timeout=35,
+            dump_cmd, capture_output=True, text=True, timeout=(60 if IS_IOS_ON_DEVICE else 35),
             encoding="utf-8", errors="replace", creationflags=creationflags
         )
         if r.returncode != 0 or not r.stdout.strip():
@@ -1472,8 +1477,8 @@ def _try_parallel_yt_download(url, fmt, sort_spec, base_flags, ytdlp_cmd, job, p
     raw_title = _sanitize_ios_filename(str(info.get("title") or "video"))[:70].strip(" .") or "video"
     raw_title = re.sub(r'[\\/:*?"<>|]+', "", raw_title).strip() or "video"
     part_paths = []
-    workers = 10 if IS_IOS_ON_DEVICE else 16
-    chunk_sz = (2 * 1024 * 1024) if IS_IOS_ON_DEVICE else (4 * 1024 * 1024)
+    workers = 6 if IS_IOS_ON_DEVICE else 16
+    chunk_sz = (1 * 1024 * 1024) if IS_IOS_ON_DEVICE else (4 * 1024 * 1024)
     try:
         for idx, st in enumerate(ordered):
             pp = os.path.join(TEMP_DIR, f"{prefix}s{idx}.{st['ext']}")
@@ -1520,7 +1525,8 @@ def _try_parallel_yt_download(url, fmt, sort_spec, base_flags, ytdlp_cmd, job, p
                 ff_cmd.extend([f"-metadata:s:a:{ai}", "language=vie", f"-metadata:s:a:{ai}", "title=Tiếng Việt", f"-metadata:s:a:{ai}", "handler_name=Tiếng Việt"])
             elif lg.startswith("en"):
                 ff_cmd.extend([f"-metadata:s:a:{ai}", "language=eng", f"-metadata:s:a:{ai}", "title=English", f"-metadata:s:a:{ai}", "handler_name=English"])
-        ff_cmd.append(merged_path)
+        ff_cmd.extend(["-max_muxing_queue_size", "1024" if IS_IOS_ON_DEVICE else "4096", merged_path])
+        gc.collect()
         mr = subprocess.run(ff_cmd, capture_output=True, text=True, timeout=600, creationflags=creationflags)
         if mr.returncode == 0 and os.path.isfile(merged_path) and os.path.getsize(merged_path) > 10000:
             if sub_mode in ("embed", "hardsub"):
@@ -1539,6 +1545,7 @@ def _try_parallel_yt_download(url, fmt, sort_spec, base_flags, ytdlp_cmd, job, p
                     os.remove(pp)
                 except OSError:
                     pass
+        gc.collect()
 
 
 def _run_ytdlp_stream(cmd, job):
@@ -1610,9 +1617,9 @@ def run_phone_download_worker(job_id, url, quality, options=None):
         "--no-mtime",
         "--no-warnings",
         "--windows-filenames",
-        "--buffer-size", "1024K",
-        "--concurrent-fragments", "16",
-        "--http-chunk-size", "10M",
+        "--buffer-size", "256K" if IS_IOS_ON_DEVICE else "1024K",
+        "--concurrent-fragments", "4" if IS_IOS_ON_DEVICE else "16",
+        "--http-chunk-size", "2M" if IS_IOS_ON_DEVICE else "10M",
         "--socket-timeout", "30",
         "--retries", "10",
         "--fragment-retries", "10",
@@ -1745,10 +1752,15 @@ def run_phone_download_worker(job_id, url, quality, options=None):
 
             if is_yt and audio_mode == "dual":
                 # Focus STRICTLY on Tiếng Việt (Track 0, default) + English (Track 1, switchable in iPhone Files!)
+                # Prefer direct HTTPS m4a (ext=m4a) so parallel downloader succeeds cleanly without falling back to m3u8/RAM-heavy yt-dlp!
                 fmt = (
+                    f"{v}+ba[ext=m4a][format_note!*=?DRC][language^=vi]+ba[ext=m4a][format_note!*=?DRC][language^=en]/"
                     f"{v}+ba[format_note!*=?DRC][language^=vi]+ba[format_note!*=?DRC][language^=en]/"
+                    f"{v}+ba[ext=m4a][language^=vi]+ba[ext=m4a][language^=en]/"
                     f"{v}+ba[language^=vi]+ba[language^=en]/"
+                    f"{v}+ba[ext=m4a][format_note!*=?DRC][language^=vi]/"
                     f"{v}+ba[format_note!*=?DRC][language^=vi]/"
+                    f"{v}+ba[ext=m4a][format_note!*=?DRC][language^=en]/"
                     f"{v}+ba[format_note!*=?DRC][language^=en]/"
                     f"{v}+ba/{b}"
                 )
@@ -1962,6 +1974,7 @@ def run_phone_download_worker(job_id, url, quality, options=None):
                 best_sub = sub_files[0]
 
             if quality not in audio_qualities:
+                gc.collect()
                 if sub_mode == "hardsub" and best_sub:
                     target = _burn_hardsub_into_mp4(target, best_sub, job_id, job=job)
                 else:

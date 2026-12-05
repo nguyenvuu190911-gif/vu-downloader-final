@@ -1,5 +1,5 @@
 """
-VU DOWNLOADER FINAL v5.5 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v5.6 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay doc lap bang mang 4G/Wi-Fi cua iPhone HOAC tu dong nho GPU PC neu cung Wi-Fi!
 
 - Co PC cung Wi-Fi: [1] Tu dong tai 4K/60fps + PC GPU encode MP4 Camera Roll chi ~1-3 phut!
@@ -20,6 +20,7 @@ Giu ban goc VP9/AV1 cho app ngoai (VLC / Outplayer — KHONG luu duoc Camera Rol
 Cap nhat code & yt-dlp nightly moi nhat tu Cloud:
     python vu_ios.py --update
 """
+import gc
 import importlib.util
 import json
 import os
@@ -411,6 +412,8 @@ def _execute_download_job(vu_srv, url, quality, options):
         time.sleep(1.0)
 
     _print_result_summary(vu_srv.JOBS.get(job_id, {}), time.time() - t0)
+    vu_srv.JOBS.clear()
+    gc.collect()
 
 
 def run_cli():
@@ -421,8 +424,8 @@ def run_cli():
     pc_live = _find_pc_gpu_server()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.5 — iPhone a-Shell")
-    print(f"  Engine: yt-dlp {eng_ver} + Wi-Fi Turbo Da Luong (10x)")
+    print("  VU DOWNLOADER FINAL v5.6 — iPhone a-Shell")
+    print(f"  Engine: yt-dlp {eng_ver} + Wi-Fi Da Luong + Toi uu 2GB RAM")
     if pc_live:
         print(f"  PC GPU: SAN SANG ({pc_live}) -> 4K Camera Roll ~2 phut!")
     else:
@@ -565,7 +568,7 @@ def run_auto(raw_arg=""):
     }
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.5 — iPhone AUTO MP4")
+    print("  VU DOWNLOADER FINAL v5.6 — iPhone AUTO MP4")
     print(f"  Engine: yt-dlp {eng_ver}")
     print(f"  Link: {url[:68]}")
     print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs})")
@@ -579,7 +582,7 @@ def run_web():
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.5 — Web UI tren iPhone")
+    print("  VU DOWNLOADER FINAL v5.6 — Web UI tren iPhone")
     print("  Link: http://127.0.0.1:7788/")
     print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
     print("=" * 52)

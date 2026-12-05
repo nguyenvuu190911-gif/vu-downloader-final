@@ -1,4 +1,4 @@
-const CACHE = "vu-dl-v30";
+const CACHE = "vu-dl-v31";
 const ASSETS = ["/", "/icons/apple-touch-icon.png", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/vu_face.png"];
 
 self.addEventListener("install", e => {
