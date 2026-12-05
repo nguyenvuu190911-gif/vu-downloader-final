@@ -619,12 +619,17 @@ def _get_vcodec_flags(ffmpeg_exe, width=0, height=0, zero_copy=False, fps=0.0):
         return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", bv, "-maxrate", maxr, *pix_flags, "-tag:v", "avc1"]
     if enc == "h264_videotoolbox":
         return ["-c:v", "h264_videotoolbox", "-b:v", bv, "-maxrate", maxr, "-tag:v", "avc1"]
-    preset = "ultrafast" if CLOUD_MODE else "veryfast"
-    flags = ["-threads", "1"] if CLOUD_MODE else []
+    if CLOUD_MODE:
+        lvl = "5.1" if is_uhd else "4.1"
+        cloud_maxr = "10M" if is_uhd else "5M"
+        cloud_buf = "20M" if is_uhd else "10M"
+        return [
+            "-threads", "0", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode",
+            "-crf", "24", "-maxrate", cloud_maxr, "-bufsize", cloud_buf,
+            "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1",
+        ]
     lvl = "5.1" if is_uhd else "4.1"
-    crf = "20" if CLOUD_MODE else "18"
-    flags.extend(["-c:v", "libx264", "-preset", preset, "-crf", crf, "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"])
-    return flags
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-profile:v", "high", "-level", lvl, "-pix_fmt", "yuv420p", "-tag:v", "avc1"]
 
 
 def _run_ffmpeg_with_progress(cmd, cwd, duration_sec, job, label):
@@ -946,13 +951,16 @@ def _ensure_iphone_camera_roll_mp4(
         job["status"] = "converting"
         job["speed"] = ""
         job["eta"] = ""
-        job["progress"] = "Đang đóng gói MP4 siêu tốc (0s chuyển mã)..." if v_copy else "Đang chuyển mã GPU siêu tốc..."
+        conv_lbl = "Đang chuẩn hóa MP4 cho iPhone..." if CLOUD_MODE else "Đang chuyển mã GPU siêu tốc..."
+        job["progress"] = "Đang đóng gói MP4 siêu tốc (0s chuyển mã)..." if v_copy else conv_lbl
 
     def _build_ff_cmd(use_zero_copy=False, encoder_flags=None, include_subs=has_sub, extra_flags=()):
         hw_in = []
         if not v_copy and IS_IOS_ON_DEVICE:
             # Cap decoder frame threads to 2 on iPhone 8 (2GB RAM) so 4K VP9/AV1 DPB buffers don't trigger iOS Jetsam kills
             hw_in = ["-threads", "2"]
+        elif not v_copy and CLOUD_MODE:
+            hw_in = ["-threads", "0"]
         elif not v_copy and not CLOUD_MODE and sys.platform == "win32":
             caps = _detect_hw_encoders(ffmpeg_exe)
             if use_zero_copy and caps["hwaccel"] == "d3d11va":
@@ -1028,7 +1036,7 @@ def _ensure_iphone_camera_roll_mp4(
         return c
 
     try:
-        label = "Đang đóng gói MP4 siêu tốc" if v_copy else "Đang chuyển mã GPU siêu tốc"
+        label = "Đang đóng gói MP4 siêu tốc" if v_copy else ("Đang chuẩn hóa MP4 cho iPhone" if CLOUD_MODE else "Đang chuyển mã GPU siêu tốc")
         if native_video and not v_copy and IS_IOS_ON_DEVICE:
             flags = _ios_native_video_flags(ffmpeg_exe, w_px, h_px)
             if is_uhd:
@@ -1109,7 +1117,7 @@ def _publish_phone_file(path, prefix, job_id):
 
 
 def _native_source_selector(selector):
-    avc_hevc = "[vcodec~='(?i)^(avc1|h264|hev1|hvc1|hevc|h265)'][width<=3840][height<=3840]"
+    avc_hevc = "[vcodec~='(?i)^(avc1|h264|hev1|hvc1|hevc|h265|bytevc1)'][width<=3840][height<=3840]"
     return selector.removesuffix("/b/best").replace("bv*", "bv*" + avc_hevc) + "/b" + avc_hevc
 
 
@@ -1130,11 +1138,11 @@ def _parse_ytdlp_progress(line, job):
         job["progress"] = "Đang đóng gói chuẩn iPhone..."
     elif "[youtube]" in line or "Downloading webpage" in line or "Extracting URL" in line:
         if job.get("status") == "downloading" and job.get("progress") in ("0%", ""):
-            job["progress"] = "Đang phân tích link YouTube..."
+            job["progress"] = "Đang phân tích link video..."
     elif "Writing video subtitles" in line or "Downloading subtitles" in line:
         job["progress"] = "Đang tải phụ đề VI + EN..."
     elif "[info] Downloading" in line or "[download] Destination:" in line:
-        if job.get("progress") in ("0%", "", "Đang phân tích link YouTube..."):
+        if job.get("progress") in ("0%", "", "Đang phân tích link video..."):
             job["progress"] = "Đang kết nối luồng tải..."
 
 
@@ -1777,25 +1785,31 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             res_key = f"res:{eff_h}" if eff_h else "res"
             uhd_target = quality in ("max", "2160", "1440")
             if native_video:
-                # Keep the chosen resolution first (4K/60fps > 1080p), then prefer Apple-native codecs when tied.
-                sort_spec = f"{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
-                # On Cloud Free, fast_0s, <=1080p, or iPhone standalone without allow_uhd_transcode:
-                # prefer Apple-native H.264/HEVC first (0s remux) so iPhone never stalls hours CPU-encoding 4K VP9/AV1!
-                if CLOUD_MODE or fast_0s or (not uhd_target) or (IS_IOS_ON_DEVICE and not allow_uhd_transcode):
-                    fmt = f"{_native_source_selector(raw_fmt)}/{raw_fmt}"
+                if is_yt:
+                    # Keep the chosen resolution first (4K/60fps > 1080p), then prefer Apple-native codecs when tied.
+                    sort_spec = f"{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
+                    # On Cloud Free, fast_0s, <=1080p, or iPhone standalone without allow_uhd_transcode:
+                    # prefer Apple-native H.264/HEVC first (0s remux) so iPhone/Cloud never stalls CPU-encoding 4K VP9/AV1!
+                    if CLOUD_MODE or fast_0s or (not uhd_target) or (IS_IOS_ON_DEVICE and not allow_uhd_transcode):
+                        fmt = f"{_native_source_selector(raw_fmt)}/{raw_fmt}"
+                else:
+                    # IG / TikTok / FB / Douyin short videos:
+                    # Respect extractor preference first (no watermark, skip bytevc2), then ALWAYS pick MAX resolution,
+                    # preferring Apple-native H.264/HEVC (0s copy/retag) when tied at the same max resolution!
+                    sort_spec = f"ie_pref,{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
             elif is_yt:
                 # proto before br -> fast direct HTTPS streams (313 4K / 137 1080p) instead of slow m3u8_native fragments (625/270)
                 sort_spec = f"{res_key},fps,hdr:12,vcodec:h264,aext:m4a,proto,br,size"
             else:
-                # Best resolution first, then prefer iPhone-native H.264/M4A over unplayable AV1/VP9 on TikTok/IG/FB/Douyin!
-                sort_spec = f"{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
+                # Best resolution first, avoiding watermarked/unplayable streams, then H.264/HEVC > VP9/AV1
+                sort_spec = f"ie_pref,{res_key},vcodec:h264,fps,hdr:sdr,aext:m4a,proto,br,size"
             cmd.extend([
                 "-f", fmt,
                 "-S", sort_spec,
                 "--merge-output-format", "mp4/mkv",
             ])
 
-            if sub_mode in ("embed", "hardsub"):
+            if is_yt and sub_mode in ("embed", "hardsub"):
                 # Human-uploaded subs never trigger 429; auto-subs are fetched safely in Step 2 below
                 cmd.extend(["--write-subs", "--sub-langs", sub_langs, "--convert-subs", sub_format])
 
@@ -1913,8 +1927,8 @@ def run_phone_download_worker(job_id, url, quality, options=None):
             except Exception:
                 pass
 
-        # Step 2 (Safe auto-sub backfill): fetch any requested sub language (vi / en) missing from Step 1
-        if finished_media and sub_mode in ("embed", "hardsub") and auto_subs:
+        # Step 2 (Safe auto-sub backfill): fetch any requested sub language (vi / en) missing from Step 1 (YouTube only)
+        if finished_media and is_yt and sub_mode in ("embed", "hardsub") and auto_subs:
             req_langs = [x.strip().lower() for x in sub_langs.split(",") if x.strip() and x.strip().lower() != "all"]
             missing_langs = [
                 lg for lg in req_langs
