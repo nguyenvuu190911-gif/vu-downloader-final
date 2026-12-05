@@ -1,5 +1,5 @@
 """
-VU DOWNLOADER FINAL v5.7 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v6.0 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay doc lap bang mang 4G/Wi-Fi cua iPhone HOAC tu dong nho GPU PC neu cung Wi-Fi!
 
 - Co PC cung Wi-Fi: [1] Tu dong tai 4K/60fps + PC GPU encode MP4 Camera Roll chi ~1-3 phut!
@@ -492,8 +492,8 @@ def run_cli():
     pc_live = _find_pc_gpu_server()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.7 — iPhone a-Shell")
-    print(f"  Engine: yt-dlp {eng_ver} + Keep-Alive Full Wi-Fi + 1-Pass 2GB RAM")
+    print("  VU DOWNLOADER FINAL v6.0 — iPhone a-Shell")
+    print(f"  Engine: yt-dlp {eng_ver} + 10-Luong 8MB Turbo + 1-Pass 2GB RAM")
     if pc_live:
         print(f"  PC GPU: SAN SANG ({pc_live}) -> 4K Camera Roll ~2 phut!")
     else:
@@ -544,8 +544,12 @@ def run_cli():
             print("  [1] Chuan Tep & Camera Roll NHANH 0s (.mp4 ~1-2 phut · YT 1080p / TT-IG Max) [Mac dinh]")
             print("  [2] Dung 4K/60fps NGUYEN BAN 0s (~2 phut · Mo bang VLC/Outplayer, Anh khong doc VP9)")
             print("  [3] Tuy chinh chi tiet (720p / 480p / MP3 / FLAC / Chi Sub)")
-        print("  [9] Tat PC + 4K 60fps + Gallery + Audio/Sub VI+EN (Full Wi-Fi + VideoToolbox)")
-        mode_c = input("Nhap so (mac dinh 1): ").strip() or "1"
+        print("  [9] Tat PC + 4K 60fps + Gallery + Audio/Sub VI+EN (10 Luong Wi-Fi + VideoToolbox)")
+        print("  [W] Mo App GUI Web tren Safari (http://127.0.0.1:7788/ — Quan ly file & Tai 1 cham)")
+        mode_c = input("Nhap so (mac dinh 9): ").strip().lower() or "9"
+        if mode_c == "w":
+            run_web()
+            return
 
         use_original_video = original_video
         fast_0s = False
@@ -605,8 +609,8 @@ def _open_safari_soon():
         pass
 
 
-def run_auto(raw_arg=""):
-    """1-cham tu dong (App (3) -> Apple Shortcut 'VU 4K iPhone'): PC GPU 4K hoac iPhone 0s nhanh chong."""
+def run_auto(raw_arg="", force_opt9=False):
+    """1-cham tu dong (Apple Shortcut GUI 'VU YouTube 4K' / App (3)): ho tro tron goi Muc [9] & cac che do nhanh."""
     eng_ver = _ensure_ytdlp()
     _cleanup_stale_temps()
     vu_srv = _load_server_engine()
@@ -614,17 +618,26 @@ def run_auto(raw_arg=""):
     parts = [p.strip() for p in (raw_arg or "").split("|")] if raw_arg else []
     url = _clean_url(parts[0]) if (parts and parts[0]) else _read_clipboard_url()
     if not url or not url.startswith("http"):
-        print("Khong tim thay link hop le tu App (3) hoac Clipboard!")
+        print("Khong tim thay link hop le tu Shortcut / App (3) / Clipboard!")
         return
 
     quality = (parts[1] if len(parts) > 1 and parts[1] else "max").lower()
     audio_mode = (parts[2] if len(parts) > 2 and parts[2] else "dual").lower()
     sub_mode = (parts[3] if len(parts) > 3 and parts[3] else "embed").lower()
     sub_langs = (parts[4] if len(parts) > 4 and parts[4] else "vi,en")
+    preset = (parts[5] if len(parts) > 5 and parts[5] else "").lower()
 
-    use_orig = ("--original-video" in sys.argv) or ("--vlc" in sys.argv)
-    force_4k = ("--force-ios-4k" in sys.argv)
-    pc_live = bool(_find_pc_gpu_server())
+    if quality in ("mp3", "m4a", "flac", "wav"):
+        sub_mode = "none"
+    elif quality == "sub":
+        sub_mode = "only"
+
+    use_orig = (preset == "vlc") or ("--original-video" in sys.argv) or ("--vlc" in sys.argv)
+    is_fast0s = (preset == "fast0s")
+    is_opt9 = force_opt9 or (preset == "opt9") or ("--opt9" in sys.argv) or ("--force-ios-4k" in sys.argv) or (
+        (not use_orig) and (not is_fast0s) and quality in ("max", "2160", "1440")
+    )
+    pc_live = bool(_find_pc_gpu_server()) if not is_opt9 else False
     options = {
         "dual_audio": (audio_mode == "dual"),
         "audio_mode": audio_mode,
@@ -633,31 +646,38 @@ def run_auto(raw_arg=""):
         "sub_format": "srt",
         "auto_subs": True,
         "original_video": use_orig,
-        "fast_0s": (not use_orig) and (not pc_live) and (not force_4k),
-        "allow_uhd_transcode": (not use_orig) and (pc_live or force_4k),
-        "force_ios_4k": force_4k,
+        "fast_0s": is_fast0s or ((not use_orig) and (not pc_live) and (not is_opt9)),
+        "allow_uhd_transcode": (not use_orig) and (pc_live or is_opt9),
+        "force_ios_4k": is_opt9,
+        "fast_4k60_gallery": is_opt9,
     }
 
+    mode_lbl = "MUC [9] 4K60 GALLERY" if is_opt9 else ("4K GOC VLC" if use_orig else ("NHANH 0s" if is_fast0s else quality.upper()))
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.7 — iPhone AUTO MP4")
-    print(f"  Engine: yt-dlp {eng_ver}")
+    print(f"  VU DOWNLOADER FINAL v6.0 — {mode_lbl}")
+    print(f"  Engine: yt-dlp {eng_ver} + 10 Luong 8MB Turbo")
     print(f"  Link: {url[:68]}")
     print(f"  Che do: {quality.upper()} | {audio_mode} | sub:{sub_mode} ({sub_langs})")
+    _print_ios_storage_banner()
+    print("  (Giu man hinh a-Shell sang de iOS khong tam dung)")
     print("=" * 52)
     _execute_download_job(vu_srv, url, quality, options)
 
 
 def run_web():
     _ensure_ytdlp()
+    _cleanup_stale_temps()
     force_upd = ("--update" in sys.argv)
     srv_path = _sync_pwa_bundle(force=force_upd)
     _sync_sibling_bundle(force_upd=force_upd)
     os.environ["PORT"] = "7788"
     os.environ["VU_IOS_ON_DEVICE"] = "1"
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v5.7 — Web UI tren iPhone")
-    print("  Link: http://127.0.0.1:7788/")
-    print("  Luu vao: Tep (Files) -> a-Shell -> VuDownloads")
+    print("  VU DOWNLOADER FINAL v6.0 — App GUI Web tren iPhone")
+    print("  Mo Safari: http://127.0.0.1:7788/")
+    print("  Luu vao:   Tep (Files) -> a-Shell -> VuDownloads")
+    _print_ios_storage_banner()
+    print("  [Luu y]: Video >30s hay quay lai man hinh a-Shell de iOS khong ngat!")
     print("=" * 52)
     threading.Thread(target=_open_safari_soon, daemon=True).start()
     runpy.run_path(srv_path, run_name="__main__")
@@ -671,9 +691,13 @@ if __name__ == "__main__":
         raw_pc = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""
         saved = _save_pc_host(raw_pc)
         print(f"Da luu PC GPU server: {saved}" if saved else "Cach dung: python vu_ios.py --pc 192.168.11.2")
+    elif "--opt9" in sys.argv:
+        idx = sys.argv.index("--opt9")
+        arg_val = sys.argv[idx + 1] if (idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith("--")) else ""
+        run_auto(arg_val, force_opt9=True)
     elif "--auto" in sys.argv:
         idx = sys.argv.index("--auto")
-        arg_val = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""
+        arg_val = sys.argv[idx + 1] if (idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith("--")) else ""
         run_auto(arg_val)
     elif "--update" in sys.argv and "--web" not in sys.argv:
         _sync_pwa_bundle(force=True)

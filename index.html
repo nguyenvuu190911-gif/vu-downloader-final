@@ -1089,9 +1089,9 @@ function launchIphoneYouTube4K(rawUrl, quality, audioMode, subMode, subLangs) {
   const clean = (rawUrl || "").trim();
   if (!clean) return;
   try { navigator.clipboard?.writeText(clean).catch(() => {}); } catch (e) {}
-  const pack = [clean, quality || "max", audioMode || "dual", subMode || "embed", subLangs || "vi,en"].join("|");
-  showToast("⚡ Đang chuyển sang mạng iPhone 12 tải YouTube 4K (0s remux)...", "📱", 4500);
-  window.location.href = `shortcuts://run-shortcut?name=${encodeURIComponent("VU 4K iPhone")}&input=text&text=${encodeURIComponent(pack)}`;
+  const pack = [clean, quality || "max", audioMode || "dual", subMode || "embed", subLangs || "vi,en", "opt9"].join("|");
+  showToast("⚡ Đang chuyển sang a-Shell chạy Mục [9] (4K60 + VI/EN)...", "📱", 4500);
+  window.location.href = `shortcuts://run-shortcut?name=${encodeURIComponent("VU YouTube 4K")}&input=text&text=${encodeURIComponent(pack)}`;
 }
 
 function haptic(ms = 12) {
@@ -1410,9 +1410,12 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
   const useSubMode = overrideSubMode || selectedSubMode;
   const isYtLink = /youtube\.com|youtu\.be/i.test(url);
 
-  // When PC is OFF and running on Render Cloud, offer instant 1-tap iPhone 12 network handoff for YouTube 4K!
+  // When PC is OFF and running on Render Cloud, offer instant 1-tap iPhone a-Shell Mục [9] handoff for YouTube 4K!
   let oldBtn = $("#btnIosYtHandoff");
   if (oldBtn) oldBtn.remove();
+  let oldKeep = $("#btnIosKeepAwake");
+  if (oldKeep) oldKeep.remove();
+  const isLocalIosEngine = iosEngineReachable || window.location.hostname === "127.0.0.1";
   if (isYtLink && isCloudMode && !usePcTurbo && !iosEngineReachable) {
     const hBtn = document.createElement("button");
     hBtn.id = "btnIosYtHandoff";
@@ -1420,23 +1423,36 @@ async function startPhoneDownload(destination, clickedBtn, overrideQuality = nul
     hBtn.className = "btn-res-primary";
     hBtn.style.marginTop = "10px";
     hBtn.style.width = "100%";
-    hBtn.innerHTML = "<span>⚡</span> TẢI YOUTUBE 4K BẰNG MẠNG IPHONE 12 (KHÔNG CẦN PC/COOKIES)";
+    hBtn.innerHTML = "<span>⚡</span> TẢI YOUTUBE 4K BẰNG NÃO a-Shell (MỤC 9 · KHÔNG CẦN PC)";
     hBtn.onclick = () => launchIphoneYouTube4K(url, useQuality, selectedAudioMode, useSubMode, $("#subLangsInput").value.trim() || "vi,en");
     box.appendChild(hBtn);
+  } else if (isLocalIosEngine && isYtLink) {
+    const kBtn = document.createElement("a");
+    kBtn.id = "btnIosKeepAwake";
+    kBtn.href = "a-shell://";
+    kBtn.className = "btn-res-secondary";
+    kBtn.style.marginTop = "10px";
+    kBtn.style.width = "100%";
+    kBtn.innerHTML = "<span>🛡️</span> Quay lại a-Shell giữ chạy nền (nếu video >30s tránh iOS ngắt)";
+    box.appendChild(kBtn);
   }
 
   box.style.display = "block";
   pStatus.textContent = (useSubMode === "only" || useQuality === "sub")
     ? "Đang tìm & tải phụ đề..."
-    : (destination === "files" ? "Đang kéo max tốc độ về Tệp..." : "Đang kéo chất lượng cao nhất...");
-  pMeta.textContent = isCloudMode && !usePcTurbo ? "Kết nối Cloud..." : "Khởi tạo 16 luồng...";
+    : (isLocalIosEngine ? "⚡ Não a-Shell đang kéo 10 luồng Wi-Fi..." : (destination === "files" ? "Đang kéo max tốc độ về Tệp..." : "Đang kéo chất lượng cao nhất..."));
+  pMeta.textContent = isLocalIosEngine ? "a-Shell 10 luồng..." : (isCloudMode && !usePcTurbo ? "Kết nối Cloud..." : "Khởi tạo 16 luồng...");
   pFill.style.width = "10%";
 
   try {
+    const isOpt9Web = isLocalIosEngine && (useQuality === "max" || useQuality === "2160" || useQuality === "1440");
     const payload = {
       url,
       quality: useQuality,
       native_video: true,
+      allow_uhd_transcode: isOpt9Web || !isLocalIosEngine,
+      force_ios_4k: isOpt9Web,
+      fast_4k60_gallery: isOpt9Web,
       audio_mode: selectedAudioMode,
       dual_audio: selectedAudioMode === "dual",
       sub_mode: useSubMode,
@@ -1708,8 +1724,13 @@ async function checkServerStatus(probePc = false) {
     badge.style.background = "rgba(32, 215, 117, 0.12)";
 
     if (iosEngineReachable || data.ios_on_device) {
-      txt.textContent = "iPhone 12 4K OK";
-      $("#brandSub").textContent = "📱 Chạy bằng chính mạng iPhone 12 (YouTube 4K · Không cần PC/Cookies)";
+      iosEngineReachable = true;
+      txt.textContent = "a-Shell 4K OK";
+      const freeTxt = (typeof data.disk_free_gb === "number") ? ` · Trống ${data.disk_free_gb}GB` : "";
+      const trashTxt = (typeof data.trash_gb === "number" && data.trash_gb >= 1.0) ? ` (⚠️ Thùng rác ${data.trash_gb}GB)` : "";
+      $("#brandSub").textContent = `📱 Não a-Shell · Mục [9] 4K60 Gallery · Audio/Sub VI+EN${freeTxt}${trashTxt}`;
+      const mainBtnTxt = $("#btnDownloadCameraRoll .btn-text");
+      if (mainBtnTxt) mainBtnTxt.textContent = "🔥 TẢI 4K60 KHO ẢNH · MỤC [9] (a-Shell)";
     } else if (usePcTurbo && pcTurboReachable) {
       txt.textContent = "PC Turbo OK";
       $("#brandSub").textContent = "⚡ Chạy qua PC Wi-Fi 16 Luồng (YouTube 4K OK)";
@@ -1820,6 +1841,26 @@ async function shareRecentFile(btn, encName, fileName, ext, mode, sizeBytes = 0)
   btn.textContent = origText;
 }
 
+window.deleteRecentFile = async function(rawName) {
+  if (!confirm(`Xóa file "${rawName}" khỏi bộ nhớ?`)) return;
+  haptic(12);
+  try {
+    const res = await fetch(apiUrl("/api/delete_file"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: rawName })
+    });
+    const d = await res.json();
+    if (d.status === "success") {
+      showToast("🗑️ Đã xóa file!", "✅");
+      loadRecentFiles();
+      checkServerStatus(false);
+    } else {
+      showToast(d.message || "Không xóa được file", "⚠️");
+    }
+  } catch (e) { showToast("Lỗi khi xóa file", "❌"); }
+};
+
 async function loadRecentFiles() {
   try {
     const res = await fetch(apiUrl("/api/recent_files"));
@@ -1830,7 +1871,8 @@ async function loadRecentFiles() {
       return;
     }
     const isStandalone = (window.navigator.standalone === true) || window.matchMedia("(display-mode: standalone)").matches;
-    list.innerHTML = data.files.slice(0, 10).map(f => {
+    const allowDelete = iosEngineReachable || !isCloudMode;
+    list.innerHTML = data.files.slice(0, 12).map(f => {
       const isSub = f.ext === "srt" || f.ext === "vtt" || f.ext === "ass";
       const isAudio = f.ext === "mp3" || f.ext === "m4a" || f.ext === "flac" || f.ext === "wav";
       const icon = isSub ? "📝" : (isAudio ? "🎵" : "🎬");
@@ -1840,6 +1882,9 @@ async function loadRecentFiles() {
       const filesBtnHtml = (isStandalone && window.isSecureContext && navigator.share && !isSub && f.size <= 262144000)
         ? `<button type="button" class="btn-save-phone" data-enc="${encName}" data-name="${safeName}" data-ext="${f.ext}" data-size="${f.size}" onclick="shareRecentFile(this, this.dataset.enc, this.dataset.name, this.dataset.ext, 'files', Number(this.dataset.size || 0))">📥 Tệp</button>`
         : `<a class="btn-save-phone" href="${apiUrl('/api/download_file/' + encName)}" download="${safeName}">📥 Tệp</a>`;
+      const delBtnHtml = allowDelete
+        ? `<button type="button" class="btn-save-phone" style="border-color:rgba(239,68,68,0.45); color:#FCA5A5;" data-name="${safeName}" onclick="deleteRecentFile(this.dataset.name)" title="Xóa file">🗑️</button>`
+        : "";
       return `
         <div class="file-item">
           <div class="file-icon">${icon}</div>
@@ -1850,6 +1895,7 @@ async function loadRecentFiles() {
           <div class="file-actions">
             ${(!isAudio && !isSub) ? `<button type="button" class="btn-save-phone btn-cam" data-enc="${encName}" data-name="${safeName}" data-ext="${f.ext}" data-size="${f.size}" onclick="shareRecentFile(this, this.dataset.enc, this.dataset.name, this.dataset.ext, 'photos', Number(this.dataset.size || 0))">📸 Ảnh</button>` : ''}
             ${filesBtnHtml}
+            ${delBtnHtml}
           </div>
         </div>
       `;

@@ -3137,14 +3137,31 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                         pass
                 if ytdlp_ver:
                     PWAHandler._ytdlp_ver_cache = ytdlp_ver
+            disk_free_gb = None
+            trash_gb = None
+            if IS_IOS_ON_DEVICE:
+                try:
+                    disk_free_gb = round(shutil.disk_usage(TEMP_DIR).free / 1073741824.0, 1)
+                    t_dir = os.path.expanduser("~/Documents/.Trash")
+                    if os.path.isdir(t_dir):
+                        tb = 0
+                        for _r, _, _fs in os.walk(t_dir):
+                            for _fn in _fs:
+                                try:
+                                    tb += os.path.getsize(os.path.join(_r, _fn))
+                                except OSError:
+                                    pass
+                        trash_gb = round(tb / 1073741824.0, 1)
+                except Exception:
+                    pass
             payload = {
-                "status": "ok" if (port or CLOUD_MODE) else "pc_only",
+                "status": "ok" if (port or CLOUD_MODE or IS_IOS_ON_DEVICE) else "pc_only",
                 "app": "VU DOWNLOADER FINAL",
-                "version": "4.0.0",
+                "version": "6.0.0",
                 "edition": (
-                    "iPhone 12 a-Shell (Mạng trực tiếp)"
+                    "iPhone a-Shell GUI (Mục [9] 4K60)"
                     if IS_IOS_ON_DEVICE
-                    else ("Cloud 24/7 Standalone" if CLOUD_MODE else "PC Turbo + iPhone 12 Liquid Glass")
+                    else ("Cloud 24/7 Standalone" if CLOUD_MODE else "PC Turbo + iPhone Liquid Glass")
                 ),
                 "cloud_mode": CLOUD_MODE and (not IS_IOS_ON_DEVICE),
                 "ios_on_device": IS_IOS_ON_DEVICE,
@@ -3153,6 +3170,8 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 "aria2_enabled": bool(_find_aria2_exe()),
                 "cookies_set": has_ck,
                 "ytdlp_version": ytdlp_ver,
+                "disk_free_gb": disk_free_gb,
+                "trash_gb": trash_gb,
                 "local_ip": get_local_ip(),
                 "mdns_host": get_mdns_host()
             }
@@ -3390,6 +3409,8 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 "fast_0s": bool(data.get("fast_0s", False)),
                 "original_video": bool(data.get("original_video", False)),
                 "allow_uhd_transcode": bool(data.get("allow_uhd_transcode", not IS_IOS_ON_DEVICE)),
+                "force_ios_4k": bool(data.get("force_ios_4k", False)),
+                "fast_4k60_gallery": bool(data.get("fast_4k60_gallery", False)),
                 "dual_audio": bool(data.get("dual_audio", False)),
                 "audio_mode": str(data.get("audio_mode") or ("dual" if data.get("dual_audio") else "original")).lower(),
                 "sub_mode": str(data.get("sub_mode", "none")).lower(),
@@ -3425,6 +3446,30 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
             self._safe_write(resp)
             return
 
+        if self.path == "/api/delete_file":
+            fname = os.path.basename((data.get("name") or "").strip())
+            if not fname or fname in (".", ".."):
+                resp = json.dumps({"status": "error", "message": "Tên file không hợp lệ"}).encode("utf-8")
+                self._cors(400)
+            else:
+                target = os.path.normpath(os.path.join(TEMP_DIR, fname))
+                base_dir = os.path.normpath(TEMP_DIR)
+                if target.startswith(base_dir + os.sep) and os.path.isfile(target):
+                    try:
+                        os.remove(target)
+                        resp = json.dumps({"status": "success", "deleted": fname}).encode("utf-8")
+                        self._cors(200)
+                    except OSError as exc:
+                        resp = json.dumps({"status": "error", "message": str(exc)}).encode("utf-8")
+                        self._cors(500)
+                else:
+                    resp = json.dumps({"status": "error", "message": "Không tìm thấy file trong thư mục tải"}).encode("utf-8")
+                    self._cors(404)
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self._safe_write(resp)
+            return
+
         if self.path == "/api/info":
             url = _clean_and_resolve_url(data.get("url", "").strip())
             if not url:
@@ -3436,42 +3481,54 @@ class PWAHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             try:
-                ytdlp_cmd = _ytdlp_cmd()
-                deno_exe = _find_deno_exe()
+                info = None
                 u_low = url.lower()
-                cmd = [*ytdlp_cmd, "--dump-json", "-s", "--no-warnings"]
-                social_hosts = (
-                    "tiktok.com", "vm.tiktok", "vt.tiktok",
-                    "instagram.com", "instagr.am",
-                    "facebook.com", "fb.watch", "fb.com",
-                    "douyin.com", "iesdouyin.com", "v.douyin.com",
-                    "threads.net", "threads.com", "x.com", "twitter.com",
-                )
-                if any(k in u_low for k in social_hosts) and _has_curl_cffi():
-                    cmd.extend(["--impersonate", "chrome"])
-                if "douyin.com" in u_low or "iesdouyin.com" in u_low:
-                    cmd.extend(["--referer", "https://www.douyin.com/"])
-                cookies_file = _get_valid_cookies_file()
-                if cookies_file:
-                    cmd.extend(["--cookies", cookies_file])
-                if "youtube.com" in u_low or "youtu.be" in u_low:
-                    yt_clients = (
-                        "youtube:player_client=visionos,android_vr,ios,default"
-                        if (IS_IOS_ON_DEVICE or not deno_exe)
-                        else "youtube:player_client=default,visionos,android_vr"
+                if IS_IOS_ON_DEVICE:
+                    yt_dlp = _load_ytdlp_module()
+                    if yt_dlp is not None:
+                        ydl_opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 20}
+                        if "youtube.com" in u_low or "youtu.be" in u_low:
+                            ydl_opts["extractor_args"] = {"youtube": {"player_client": ["visionos", "android_vr"]}}
+                        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                            info = ydl.extract_info(url, download=False)
+                        gc.collect()
+                if info is None:
+                    ytdlp_cmd = _ytdlp_cmd()
+                    deno_exe = _find_deno_exe()
+                    cmd = [*ytdlp_cmd, "--dump-json", "-s", "--no-warnings"]
+                    social_hosts = (
+                        "tiktok.com", "vm.tiktok", "vt.tiktok",
+                        "instagram.com", "instagr.am",
+                        "facebook.com", "fb.watch", "fb.com",
+                        "douyin.com", "iesdouyin.com", "v.douyin.com",
+                        "threads.net", "threads.com", "x.com", "twitter.com",
                     )
-                    cmd.extend(["--extractor-args", yt_clients])
-                    if deno_exe:
-                        cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
-                cmd.append(url)
+                    if any(k in u_low for k in social_hosts) and _has_curl_cffi():
+                        cmd.extend(["--impersonate", "chrome"])
+                    if "douyin.com" in u_low or "iesdouyin.com" in u_low:
+                        cmd.extend(["--referer", "https://www.douyin.com/"])
+                    cookies_file = _get_valid_cookies_file()
+                    if cookies_file:
+                        cmd.extend(["--cookies", cookies_file])
+                    if "youtube.com" in u_low or "youtu.be" in u_low:
+                        yt_clients = (
+                            "youtube:player_client=visionos,android_vr,ios,default"
+                            if (IS_IOS_ON_DEVICE or not deno_exe)
+                            else "youtube:player_client=default,visionos,android_vr"
+                        )
+                        cmd.extend(["--extractor-args", yt_clients])
+                        if deno_exe:
+                            cmd.extend(["--js-runtimes", f"deno:{deno_exe}"])
+                    cmd.append(url)
 
-                res = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=45,
-                    encoding="utf-8", errors="replace",
-                    creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    info = json.loads(res.stdout.splitlines()[0])
+                    res = subprocess.run(
+                        cmd, capture_output=True, text=True, timeout=45,
+                        encoding="utf-8", errors="replace",
+                        creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                    )
+                    if res.returncode == 0 and res.stdout.strip():
+                        info = json.loads(res.stdout.splitlines()[0])
+                if isinstance(info, dict):
                     heights = sorted({
                         int(f.get("height") or 0)
                         for f in (info.get("formats") or [])
