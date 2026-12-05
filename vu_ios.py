@@ -1,5 +1,5 @@
 """
-VU DOWNLOADER FINAL v6.0 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
+VU DOWNLOADER FINAL v6.1 — iPhone On-Device Edition (App Store: a-Shell / a-Shell mini)
 Chay doc lap bang mang 4G/Wi-Fi cua iPhone HOAC tu dong nho GPU PC neu cung Wi-Fi!
 
 - Co PC cung Wi-Fi: [1] Tu dong tai 4K/60fps + PC GPU encode MP4 Camera Roll chi ~1-3 phut!
@@ -382,6 +382,9 @@ def _print_result_summary(j, dt):
         print("\n" + "=" * 52)
         result = "DA TAI BAN GOC" if j.get("photos_compatible") is False else "XONG"
         print(f"{result} TRONG {dt:.1f}s!")
+        if j.get("dl_time_sec"):
+            enc_part = f" | Dong goi: {j['enc_time_sec']}s" if j.get("enc_time_sec") else ""
+            print(f"  Time:  Tai {j['dl_time_sec']}s ({j.get('dl_speed_mbs', 0)} MB/s){enc_part}")
         print(f"  File:  {j.get('filename')} ({mb} MB)")
         if j.get("video_resolution"):
             print(f"  Chuan: {j.get('video_resolution')} | {j.get('video_codec')}/{j.get('audio_codec')}")
@@ -492,8 +495,8 @@ def run_cli():
     pc_live = _find_pc_gpu_server()
 
     print("=" * 52)
-    print("  VU DOWNLOADER FINAL v6.0 — iPhone a-Shell")
-    print(f"  Engine: yt-dlp {eng_ver} + 10-Luong 8MB Turbo + 1-Pass 2GB RAM")
+    print("  VU DOWNLOADER FINAL v6.1 — iPhone a-Shell")
+    print(f"  Engine: yt-dlp {eng_ver} + 12-Luong 8MB Turbo + 1-Pass 4K60")
     if pc_live:
         print(f"  PC GPU: SAN SANG ({pc_live}) -> 4K Camera Roll ~2 phut!")
     else:
@@ -544,9 +547,8 @@ def run_cli():
             print("  [1] Chuan Tep & Camera Roll NHANH 0s (.mp4 ~1-2 phut · YT 1080p / TT-IG Max) [Mac dinh]")
             print("  [2] Dung 4K/60fps NGUYEN BAN 0s (~2 phut · Mo bang VLC/Outplayer, Anh khong doc VP9)")
             print("  [3] Tuy chinh chi tiet (720p / 480p / MP3 / FLAC / Chi Sub)")
-        print("  [9] Tat PC + 4K 60fps + Gallery + Audio/Sub VI+EN (10 Luong Wi-Fi + VideoToolbox)")
-        print("  [W] Mo App GUI Web tren Safari (http://127.0.0.1:7788/ — Quan ly file & Tai 1 cham)")
-        mode_c = input("Nhap so (mac dinh 9): ").strip().lower() or "9"
+        print("  [9] Tat PC + 4K 60fps + Gallery + Audio 128k & Sub VI+EN (12 Luong Wi-Fi + VideoToolbox) [Mac dinh]")
+        mode_c = input("Nhap so (Enter = Muc 9): ").strip().lower() or "9"
         if mode_c == "w":
             run_web()
             return
